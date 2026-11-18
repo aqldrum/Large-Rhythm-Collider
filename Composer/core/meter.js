@@ -18,6 +18,11 @@
 //              when they share no factor. An odd S (5, 7) is a candidate only when a layer carries it as a factor, and
 //              the odd meters together are held to ODD_SHARE of the draw. The meter is drawn by weight from its own
 //              generator (`${seed}/meter`), so Compose's other draws never move and a new seed may change the meter.
+//              Unless asked, the bars are held to the row's tier (`minBarsFor`): 1 bar only under 50 onsets, 2 only
+//              under 200, else 4 or 8. compose.js draws as before the tiers and, when the draw falls under the tier,
+//              draws again among the same slots' bar counts the tier allows (`${seed}/meter-bars`; the bars under it
+//              give their weight to the fewest it allows, so "usually 4"): the slots never move, and a draw the tier
+//              allows is the meter it always was. `tier: false` lists the candidates as before the tiers.
 //   tempo      (decided 3, 4) the seed tempo: every distinct attack of the finished composition (its parts' notes and the
 //              drums' strokes, on a grid of 1/48 slot), D a loop, at a goal density drawn from DENSITY_GOAL (attacks a
 //              second, `${seed}/tempo`): bpm = goal × 60 × N × b / D, clamped to SEED_TEMPO_RANGE. The comp's gate is
@@ -32,6 +37,11 @@ export const METER_BARS = Object.freeze([4, 2, 8, 1]);
  *  ternary most of the rest, odd rare */
 export const PRIOR = Object.freeze({ 8: 1, 16: 0.35, 4: 0.45, 6: 0.16, 12: 0.12, 9: 0.07, 15: 0.04, 3: 0.05, 5: 0.06, 7: 0.06 });
 export const BAR_PREFERENCE = Object.freeze({ 4: 1, 2: 0.45, 8: 0.35, 1: 0.12 });
+/** the fewest bars Compose may choose for a row of n onsets (Avery 2026-11-18: a short row's loop came out too short):
+ *  one bar only under 50 onsets, two only under 200, else at least three (of METER_BARS: 4 or 8). Asked bars (the
+ *  knob, a chart, a MIDI target) are never held to it. */
+export const MIN_BARS_TIERS = Object.freeze([{ under: 50, bars: 1 }, { under: 200, bars: 2 }, { under: Infinity, bars: 3 }]);
+export const minBarsFor = (n) => MIN_BARS_TIERS.find((t) => n < t.under).bars;
 export const AFFINITY_FLOOR = 0.25;
 /** how hard the slots lean on the layers (the bars: 2) */
 export const SLOT_SHARPNESS = 4;
@@ -86,18 +96,23 @@ export function affinityOf(values, N, S) {
  * normalised: a candidate's weight is the product.
  * → [{ bars, slotsPerBar, weight (sums to 1), affinity, onsetsPerSlot }], heaviest first
  */
-export function meterCandidates(n, values, { bars = null, slotsPerBar = null, minOnsetsPerSlot = 3 } = {}) {
+export function meterCandidates(n, values, { bars = null, slotsPerBar = null, minOnsetsPerSlot = 3, tier = true } = {}) {
   const Ns = bars != null ? [bars] : METER_BARS, Ss = slotsPerBar != null ? [slotsPerBar] : METER_SLOTS, bySlots = [];
+  const least = bars != null || !tier ? 1 : minBarsFor(n);
   for (const S of Ss) {
     if (slotsPerBar == null && ODD_SLOTS.includes(S) && !values.some((L) => L % S === 0)) continue;
-    const list = [];
+    const all = [];
     for (const N of Ns) {
       const P = N * S;
       if ((bars == null || slotsPerBar == null) && (P > MAX_METER_SLOTS || n / P < minOnsetsPerSlot - EPS)) continue;
       const affinity = affinityOf(values, N, S);
-      list.push({ bars: N, slotsPerBar: S, w: (BAR_PREFERENCE[N] ?? 0.3) * (AFFINITY_FLOOR + affinity) ** 2, affinity, onsetsPerSlot: n / P });
+      all.push({ bars: N, slotsPerBar: S, w: (BAR_PREFERENCE[N] ?? 0.3) * (AFFINITY_FLOOR + affinity) ** 2, affinity, onsetsPerSlot: n / P });
     }
-    if (list.length) bySlots.push({ S, w: (PRIOR[S] ?? 0.05) * (AFFINITY_FLOOR + Math.max(...list.map((c) => c.affinity))) ** SLOT_SHARPNESS, list });
+    // the row's tier (minBarsFor): the bar counts under it give their weight to the fewest bars it allows ("usually 4")
+    const list = all.filter((c) => c.bars >= least);
+    if (list.length < all.length && list.length) { const to = list.reduce((a, c) => (c.bars < a.bars ? c : a)); for (const c of all) if (c.bars < least) to.w += c.w; }
+    // the slots weighed over every bar count, as before the tiers: a tier moves the bars, never the slots' odds
+    if (list.length) bySlots.push({ S, w: (PRIOR[S] ?? 0.05) * (AFFINITY_FLOOR + Math.max(...all.map((c) => c.affinity))) ** SLOT_SHARPNESS, list });
   }
   // odd held to ODD_SHARE of the draw (unless asked, or nothing else is left)
   const odd = bySlots.filter((x) => ODD_SLOTS.includes(x.S)), oddW = odd.reduce((a, x) => a + x.w, 0), restW = bySlots.reduce((a, x) => a + x.w, 0) - oddW;

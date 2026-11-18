@@ -141,7 +141,7 @@ import { arrangeBass, bassWhy, BASS_DENSITIES, BASS_LOCKS, COMPOSE_BASS } from '
 import { createTrace, refusedTrace, traceCapsOf } from './trace.js';
 import { placeClip, targetRoot, registerOf, DEFAULTS as TARGET_DEFAULTS } from './target.js';
 import { pcName } from './midi.js';
-import { meterShape, meterCandidates, drawCandidate, attacksOf, tempoForDensity, seedTempoOf, gateTempoOf, playFactorOf, METER_FROM, DENSITY_GOAL, attacksPerSlotOf, SEED_TEMPO_RANGE } from './meter.js';
+import { meterShape, meterCandidates, minBarsFor, drawCandidate, attacksOf, tempoForDensity, seedTempoOf, gateTempoOf, playFactorOf, METER_FROM, DENSITY_GOAL, attacksPerSlotOf, SEED_TEMPO_RANGE } from './meter.js';
 
 export const COMPOSER_SPEC_VERSION = 'composer-spec-v2';
 export const BEATS_PER_BAR = 4;
@@ -303,14 +303,23 @@ export function chooseMeter(n, T, { bars = null, slotsPerBar = null, from = 'lay
   if (from === 'cycle') return cycleMeter(n, T, { bars, slotsPerBar });
   if (!Array.isArray(layers)) fail('a meter from the layers needs the layers');
   const values = layers.filter((v) => v > 0), notes = [];
-  let N = bars, S = slotsPerBar, drawn = null, list = [];
+  let N = bars, S = slotsPerBar, drawn = null, list = [], lifted = null;
   if (N == null || S == null) {
-    list = meterCandidates(n, values, { bars, slotsPerBar, minOnsetsPerSlot: MIN_ONSETS_PER_SLOT });
-    if (list.length) {
-      drawn = drawCandidate(list, seededRandom(`${seed}/meter`)());
+    // the draw of before the tiers; under the row's tier (minBarsFor) only the bars are drawn again, on the same slots
+    const before = meterCandidates(n, values, { bars, slotsPerBar, minOnsetsPerSlot: MIN_ONSETS_PER_SLOT, tier: false }), r = seededRandom(`${seed}/meter`)();
+    list = bars == null ? meterCandidates(n, values, { bars, slotsPerBar, minOnsetsPerSlot: MIN_ONSETS_PER_SLOT }) : before;
+    if (before.length) drawn = drawCandidate(before, r);
+    if (drawn && bars == null && drawn.bars < minBarsFor(n)) {
+      const same = list.filter((c) => c.slotsPerBar === drawn.slotsPerBar), total = same.reduce((a, c) => a + c.weight, 0);
+      lifted = drawn.bars;
+      drawn = same.length ? drawCandidate(same.map((c) => ({ ...c, weight: c.weight / total })), seededRandom(`${seed}/meter-bars`)()) : list.length ? drawCandidate(list, r) : null;
+    }
+    // the note's share and runners-up read the tiered list: the drawn meter as it stands there
+    if (drawn) drawn = list.find((c) => c.bars === drawn.bars && c.slotsPerBar === drawn.slotsPerBar) ?? drawn;
+    if (drawn) {
       N = drawn.bars; S = drawn.slotsPerBar;
     } else {
-      N ??= 1;
+      N ??= minBarsFor(n);
       S ??= [4, 3].find((x) => n / (N * x) >= MIN_ONSETS_PER_SLOT - EPS) ?? 2;
     }
   }
@@ -321,6 +330,7 @@ export function chooseMeter(n, T, { bars = null, slotsPerBar = null, from = 'lay
     const pct = (x) => `${Math.round(100 * x.weight)} %`, others = list.filter((x) => x !== drawn).slice(0, 3).map((x) => `${x.bars} × ${x.slotsPerBar} ${pct(x)}`).join(', ');
     notes.push(`${N} bar${N > 1 ? 's' : ''} of ${S} slots (${sig}), drawn by the seed from ${list.length} meter${list.length > 1 ? 's' : ''} weighed by the layers' factors (decided: factor-led, odd rare): ${pct(drawn)} of the draw, the layers' fit ${drawn.affinity.toFixed(2)}${others ? `; next ${others}` : ''}`);
     notes.push(`${S} slots a bar hold ${(n / (N * S)).toFixed(1)} onsets each on average`);
+    if (lifted != null) notes.push(`${n} onsets: the draw's ${lifted} bar${lifted > 1 ? 's' : ''} lifted to ${N} (a single bar only under 50 onsets, two only under 200, else 4 or 8)`);
   } else if (bars == null || slotsPerBar == null) notes.push(`the row has only ${n} onsets: no meter holds ${MIN_ONSETS_PER_SLOT} a slot; ${N} × ${S}, ${(n / (N * S)).toFixed(2)} a slot`);
   notes.push(`${b} beat${b > 1 ? 's' : ''} a bar (${shape ? shape.beats.join(' + ') + ' slots' : 'cut on sub-slots'}; decided: beats from the meter)`);
   return { bars: N, slotsPerBar: S, tempoBpm: (60 * N * b) / T, shape, notes, candidates: list.length };

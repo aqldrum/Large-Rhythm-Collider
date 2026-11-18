@@ -11,7 +11,7 @@
 //   • MIDI: the time signature and the quarter tempo; the controller's tempo starts at the seed; the trace
 //   node Composer/tests/assert-meter.mjs
 import { compose, chooseMeter, chartMeter, seedTempoOf, heardScaleOf, gateTempoOf, BEATS_PER_BAR } from '../core/compose.js';
-import { meterShape, meterCandidates, affinityOf, attacksOf, tempoForDensity, playFactorOf, ODD_SHARE, ODD_SLOTS, MAX_METER_SLOTS, DENSITY_GOAL, SEED_TEMPO_RANGE } from '../core/meter.js';
+import { meterShape, meterCandidates, minBarsFor, affinityOf, attacksOf, tempoForDensity, playFactorOf, ODD_SHARE, ODD_SLOTS, MAX_METER_SLOTS, DENSITY_GOAL, SEED_TEMPO_RANGE } from '../core/meter.js';
 import { arrangeDrums, beatsOf } from '../core/drums.js';
 import { onsetCount } from '../core/row.js';
 import { midiFileOf } from '../perform/composer-midi.js';
@@ -158,6 +158,26 @@ console.log('\n— the controller');
   lab.setKnob('meterFrom', 'cycle');
   await lab.compose();
   check('the meterFrom knob: \'cycle\' composes the meter of before, at the cycle\'s tempo', !lab.state.spec.seedTempo && lab.tempo() === lab.state.spec.knobs.tempoBpm && lab.tempoFactor() === 1);
+}
+
+console.log('\n— the bar tiers (Avery 2026-11-18: one bar only under 50 onsets, two only under 200, else 4 or 8)');
+{
+  const { RHYTHMS } = await import('./rhythms.mjs');
+  check('minBarsFor: 49 → 1, 50 → 2, 199 → 2, 200 → 3', minBarsFor(49) === 1 && minBarsFor(50) === 2 && minBarsFor(199) === 2 && minBarsFor(200) === 3);
+  const bad = [], tally = { mid: {}, big: {} };
+  for (const L of RHYTHMS) {
+    const n = onsetCount(L);
+    if (n < 50) continue;
+    for (let seed = 1; seed <= 20; seed++) {
+      const N = chooseMeter(n, 4, { layers: L, seed }).bars, t = n < 200 ? tally.mid : tally.big;
+      t[N] = (t[N] ?? 0) + 1;
+      if (N < minBarsFor(n)) bad.push(`${L.join(':')} (${n}) seed ${seed}: ${N}`);
+    }
+  }
+  check('no row of 50+ onsets is drawn a single bar, none of 200+ fewer than 4 (20 seeds a rhythm)', !bad.length, bad.slice(0, 4).join('; '));
+  const big = Object.values(tally.big).reduce((a, x) => a + x, 0);
+  check(`200+ onsets: usually 4 bars (${tally.big[4] ?? 0} of ${big})`, (tally.big[4] ?? 0) / big > 0.75);
+  check('asked bars are never held to the tier (a 1-bar knob on 1024 onsets)', chooseMeter(1024, 4, { layers: [426, 317, 285], bars: 1 }).bars === 1);
 }
 
 console.log('\n— the trace');
