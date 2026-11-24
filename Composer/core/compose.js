@@ -131,7 +131,7 @@ import { buildRow, toneGate, isRow, ONSET_GATE, MIN_TONES } from './row.js';
 import { buildCells, cropCells, ANCHOR_MODES } from './cells.js';
 import { defaultRoot, toneIndexOf, classOfCents, clusterPresence, frameAt, PRESENCE_MODES, DEFAULT_FRAME_CENTS_EACH_SIDE } from './frame.js';
 import { mineLines, downbeats, TABLES, MAX_SLOTS } from './lines.js';
-import { harmonize, phrasesOf, isStrongBeat, harmonyOver, DEFAULT_SETTLE_PASSES, MAX_SETTLE_PASSES } from './harmony.js';
+import { harmonize, phrasesOf, isStrongBeat, harmonyOver, DEFAULT_SETTLE_PASSES, MAX_SETTLE_PASSES, MAX_LEAD_RANK } from './harmony.js';
 import { spread, evenIn, isPlain, MAX_SHARES } from './chart.js';
 import { getInstrument } from '../../Audio/voices/recipes.js';
 import { readProgression, harmonyPins, describeProgression } from './progression.js';
@@ -257,7 +257,7 @@ export { seedTempoOf, gateTempoOf, playFactorOf };
 export const heardScaleOf = (spec) => { const s = spec?.knobs?.tempoBpm, t = gateTempoOf(spec); return s > 0 && t > 0 ? t / s : 1; };
 /** the gate as heard at a playing tempo (G2's readout): g × seedTempo / playTempo, in ms */
 export const heardGateMs = (gate, seedTempo, playTempo) => (playTempo > 0 && seedTempo > 0 ? (gate * seedTempo) / playTempo : gate);
-const OVERRIDES = Object.freeze(['bars', 'slotsPerBar', 'anchors', 'phase', 'frameCentsEachSide', 'root', 'modulation', 'foldOffsets', 'table', 'sounds', 'legato', 'enabled', 'baseHz', 'compLayer', 'presence', 'settlePasses', 'compStyle', 'clave', 'compRelation', 'voicing', 'claveFrom', 'compDensity', 'bass', 'compTolerance', 'compBorrow', 'compGate', 'compSnap', 'compRoll', 'meterFrom']);
+const OVERRIDES = Object.freeze(['bars', 'slotsPerBar', 'anchors', 'phase', 'frameCentsEachSide', 'root', 'modulation', 'foldOffsets', 'table', 'sounds', 'legato', 'enabled', 'baseHz', 'compLayer', 'presence', 'settlePasses', 'compStyle', 'clave', 'compRelation', 'voicing', 'claveFrom', 'compDensity', 'bass', 'compTolerance', 'compBorrow', 'compGate', 'compSnap', 'compRoll', 'meterFrom', 'leadRank']);
 /** the chords' two voicings (BASS_VOICING_ORDER.md, decided 3–4, P1–P7): led (the default: each tone the octave nearest
  *  the chord before, inside a window, clear of the mud limit) and close (root position from an octave under the root, as before) */
 export const VOICINGS = Object.freeze(['led', 'close']);
@@ -1238,7 +1238,8 @@ function bassLineOf(b) {
  *                  ('sparse-med', the default, | 'sparse' | 'medium' | 'dense': the frame clave's tier, Amendment 2),
  *                  bass ({ density, lock }: bass.js', Moving · Kick by default; Sparse · Free the bass before), compTolerance
  *                  (0.125 | 0.25 | 0.5 | 1: slots either side of a clave stroke, ±½ by default), compBorrow (true: fill
- *                  the classes the row doesn't sound from the chord voices; false by default: Amendment 3) }, worker (true:
+ *                  the classes the row doesn't sound from the chord voices; false by default: Amendment 3), leadRank (0..44:
+ *                  the k-th mined lead a phrase instead of the cheapest, harmony.js; 0 by default) }, worker (true:
  *                  the full table unless asked), progression ([a ratio of the row | null] a bar: progression.js;
  *                  absent or all null: lead-led, exactly as without it),
  *                  drums (drums.js `arrangeDrums` options, or false: no `drums` in the spec),
@@ -1326,6 +1327,7 @@ export function compose(layers, cycleSeconds, { seed = 1, overrides = {}, worker
     const foldOffsets = ov.foldOffsets ?? true;
     if (ov.foldOffsets != null) decide('foldOffsets', foldOffsets, 'asked');
     decide('settlePasses', 0, 'pinned lead: the lead is the clip, so the chords are derived from it once (no mining, no settling)');
+    if (ov.leadRank != null) decide('leadRank', ov.leadRank, 'pinned lead: the lead is the clip, nothing is mined, so leadRank has no effect');
     const leadNotes = targetLeadNotes(row, cells, tg, frameAt(row, rootTone, e));
     h = harmonize(row, cells, { root: rootTone, frameCentsEachSide: e, modulation, table, foldOffsets, settlePasses: 0, lead: { notes: leadNotes }, ...(targeted ? { progression: harmonyPins(prog) } : {}), trace: rec });
     rec?.harmony(h);
@@ -1390,7 +1392,11 @@ export function compose(layers, cycleSeconds, { seed = 1, overrides = {}, worker
     const settlePasses = decide('settlePasses', ov.settlePasses ?? DEFAULT_SETTLE_PASSES, ov.settlePasses != null ? 'asked'
       : `up to ${DEFAULT_SETTLE_PASSES} more rounds of chords from the kept lead and the lead over them, until the chords settle or repeat (asked for by Avery; the cap and the stopping rules proposed, not ruled)`);
     if (!(Number.isInteger(settlePasses) && settlePasses >= 0 && settlePasses <= MAX_SETTLE_PASSES)) fail(`settlePasses must be an integer 0..${MAX_SETTLE_PASSES}`);
-    h = harmonize(row, cells, { root: rootTone, frameCentsEachSide: e, modulation, table, foldOffsets, settlePasses, ...(targeted ? { progression: harmonyPins(prog) } : {}), ...(spans ? { spans } : {}), trace: rec });
+    // leadRank (11-24, asked for the world's precinct songs): the k-th mined lead instead of the cheapest; recorded only when asked
+    const leadRank = ov.leadRank ?? 0;
+    if (!(Number.isInteger(leadRank) && leadRank >= 0 && leadRank <= MAX_LEAD_RANK)) fail(`leadRank must be an integer 0..${MAX_LEAD_RANK}, not ${JSON.stringify(ov.leadRank)}`);
+    if (ov.leadRank != null) decide('leadRank', leadRank, leadRank ? `asked: each phrase keeps its mined lead of rank ${leadRank} by cost per note (0 the cheapest; the last it mined, if fewer), and the chords and parts follow it` : 'asked: the cheapest mined lead, as by default');
+    h = harmonize(row, cells, { root: rootTone, frameCentsEachSide: e, modulation, table, foldOffsets, settlePasses, ...(leadRank ? { leadRank } : {}), ...(targeted ? { progression: harmonyPins(prog) } : {}), ...(spans ? { spans } : {}), trace: rec });
     rec?.harmony(h);
     if (prog) { const d = targeted ? describeProgression(prog, h.chords, row) : { value: prog.roots.map(() => 'auto'), why: `no root of the progression could be used, so every bar is auto: ${prog.notes.join('; ')}` }; decide('progression', d.value, d.why); }
   }

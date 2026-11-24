@@ -132,13 +132,15 @@ export function createTrace(row, { cycleSeconds, meter: M = null, caps = {} } = 
       emit('progression', { leader, targeted: !!prog.targeted, asked: prog.asked ? [...prog.asked] : null, notes: [...prog.notes],
         bars: prog.roots.map((t, k) => (t == null ? { bar: k, auto: true } : { bar: k, auto: false, ...toneRef(t), node: ref(row.toneFirst[t]) })) });
     },
-    /** a lead mining for one phrase: pass 1 ('first'), pass 2 ('second') or a settle round ('roundN') */
-    lead(tag, phrase, from, bars, mined, held = null) {
+    /** a lead mining for one phrase: pass 1 ('first'), pass 2 ('second') or a settle round ('roundN'); `pick` (only under
+     *  harmony.js leadRank > 0) is the line taken instead of the cheapest, recorded as `rank` (its index in the mined list) */
+    lead(tag, phrase, from, bars, mined, held = null, pick = undefined) {
       const [stage, round] = stageOf(tag);
       if (mined == null) { emit('lead', { stage, round, phrase, from, bars, skipped: 'pinned', mined: null, runnersUp: [], tested: 0, held: null, kept: null, keptId: null }); return; }
-      const top = mined[0] ?? null;
+      const top = pick === undefined ? mined[0] ?? null : pick;
       const ev = { stage, round, phrase, from, bars, skipped: null, mined: top ? { id: lineRef(top), perNote: r4(top.perNote) } : null,
-        runnersUp: mined.slice(1, 1 + cap.runnersUp).map((l) => ({ id: lineRef(l), perNote: r4(l.perNote) })), tested: mined.length };
+        runnersUp: mined.slice(1, 1 + cap.runnersUp).map((l) => ({ id: lineRef(l), perNote: r4(l.perNote) })), tested: mined.length,
+        ...(pick !== undefined ? { cheapest: mined[0] ? { id: lineRef(mined[0]), perNote: r4(mined[0].perNote) } : null, rank: pick ? mined.indexOf(pick) : null } : {}) };
       if (stage === 'pass1') Object.assign(ev, { held: null, kept: top ? 'mined' : null, keptId: top ? top.id : null });
       else {
         const { cur, curTag, under, useNewer } = held, kept = useNewer ? top : cur;

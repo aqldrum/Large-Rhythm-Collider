@@ -17,6 +17,7 @@
 // composer-spec-v2) is set back to the frozen core's, and the comp's gate, Snap and roll overrides are left out of the list
 // a bad override's error names, as the others are. The meter is the cycle's (`meterFrom: 'cycle'`, METER_TEMPO_ORDER.md
 // P7: the frozen core's meter), taken back out the same way.
+// leadRank (11-24, harmony.js: the k-th mined lead) is left out of the list a bad override's error names, as the others are.
 //   node Composer/tests/assert-refactor-identity.mjs
 import { compose } from '../core/compose.js';
 import { compose as composeBefore } from './fixtures/compose-before.js';
@@ -31,7 +32,7 @@ const run = (f, L, T, o) => { try { return JSON.stringify(f(L, T, o)); } catch (
  *  P7), the overrides themselves taken back out */
 const live = (L, T, o = {}) => {
   try { const spec = compose(L, T, { ...o, overrides: { ...o.overrides, compStyle: 'notes', voicing: 'close', bass: { density: 'sparse', lock: 'free' }, meterFrom: 'cycle' } }); delete spec.input.overrides.compStyle; delete spec.input.overrides.voicing; delete spec.input.overrides.bass; delete spec.input.overrides.meterFrom; spec.version = 'composer-spec-v1'; return spec; }
-  catch (err) { throw new Error(err.message.replace(', compStyle, clave, compRelation, voicing, claveFrom, compDensity, bass, compTolerance, compBorrow, compGate, compSnap, compRoll, meterFrom)', ')')); }
+  catch (err) { throw new Error(err.message.replace(', compStyle, clave, compRelation, voicing, claveFrom, compDensity, bass, compTolerance, compBorrow, compGate, compSnap, compRoll, meterFrom, leadRank)', ')')); }
 };
 const pad = (L) => [...L, 0, 0, 0, 0].slice(0, 4);
 

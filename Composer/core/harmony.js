@@ -260,6 +260,8 @@ function costOn(lattice, line, rules) {
 /** extra rounds of lead ↔ chords after the first derivation: at most this many (proposed, not ruled; Avery asked for settling) */
 export const DEFAULT_SETTLE_PASSES = 3;
 export const MAX_SETTLE_PASSES = 3;
+/** leadRank's cap: the lead mines at most 3 bands × 5 contours × 3 motions = 45 lines a phrase (lines.js LINE_TYPES, the full table) */
+export const MAX_LEAD_RANK = 44;
 
 /** the strong notes of a bar of S slots in a lead (passing tones left out): the downbeat and middle, else the first */
 export function strongNotesOf(notes, bar, S) {
@@ -390,12 +392,16 @@ export function settleRounds(start, cap, { derive, key, advance }) {
  *   opts = { root (a tone, default the frame's default root), frameCentsEachSide (15), modulation (true), foldOffsets (true),
  *            table ('full' | 'lean'), referenceName ('C': the base root's name, for chord names), minTones,
  *            settlePasses (0..3, default 3: extra rounds of chords ↔ lead, below), progression (progression.js
- *            `harmonyPins`), trace (a trace.js recorder, or null: it is shown every decision and steers none),
+ *            `harmonyPins`), leadRank (0..MAX_LEAD_RANK, default 0: every time the lead is mined, the phrase keeps its
+ *            k-th line by cost per note instead of the cheapest, the last when it mined fewer; the chords, the
+ *            settling and every part below follow that lead as they follow the cheapest; asked by Avery 11-24 for
+ *            more songs a rhythm, the world's precinct songs; not a pinned lead's), trace (a trace.js recorder, or null: it is shown every decision and steers none),
  *            lead ({ notes }: a pinned lead, lines.js' note shape — slot, cell, bar, beat, node, tick, tone, fraction,
  *            cents, octave, pitch, pc, outside — the chords derived from it once; see the head of this file) }
  * → { version, root, frameCentsEachSide, modulation, table, lead, chords, targets, modulations, passes, exceptions, settle }
  *   | { tooFewTones, tones, min }
- *   lead     { phrases: [line], notes: [note], kept: ['first' | 'second' | 'round1'.. per phrase: the pass its line is from] }
+ *   lead     { phrases: [line], notes: [note], kept: ['first' | 'second' | 'round1'.. per phrase: the pass its line is from],
+ *              rank (only when leadRank was asked, > 0) }
  *   chord    { bar, name, quality, kind, intervals, pcs, rootPc (named), gridPcs, gridRootPc (sounding grid), rootTone,
  *              rootFraction, rootCents, rootNode, offsetCents (named), rawOffsetCents, fundamentalRatio,
  *              firstPass (violations and held against the lead it was derived from), strong (the kept lead's strong
@@ -418,11 +424,14 @@ export function settleRounds(start, cap, { derive, key, advance }) {
  * kept chords.
  */
 export function harmonize(row, cells, opts = {}) {
-  const { root = null, frameCentsEachSide: e = DEFAULT_FRAME_CENTS_EACH_SIDE, modulation = true, table = 'full', referenceName = 'C', minTones = MIN_TONES, foldOffsets = true, settlePasses = DEFAULT_SETTLE_PASSES, progression = null, trace: rec = null } = opts;
+  const { root = null, frameCentsEachSide: e = DEFAULT_FRAME_CENTS_EACH_SIDE, modulation = true, table = 'full', referenceName = 'C', minTones = MIN_TONES, foldOffsets = true, settlePasses = DEFAULT_SETTLE_PASSES, progression = null, leadRank = 0, trace: rec = null } = opts;
   const refused = toneGate(row, minTones);
   if (refused) return refused;
   if (!TABLES.includes(table)) fail(`table must be one of ${TABLES.join(', ')}`);
   if (!(Number.isInteger(settlePasses) && settlePasses >= 0 && settlePasses <= MAX_SETTLE_PASSES)) fail(`settlePasses must be an integer 0..${MAX_SETTLE_PASSES}, not ${JSON.stringify(settlePasses)}`);
+  if (!(Number.isInteger(leadRank) && leadRank >= 0 && leadRank <= MAX_LEAD_RANK)) fail(`leadRank must be an integer 0..${MAX_LEAD_RANK}, not ${JSON.stringify(leadRank)}`);
+  // the k-th mined lead (leadRank k; 0 the cheapest, as ever): a phrase that mined fewer lines takes its last (dearest) one
+  const ranked = (mined) => (mined.length ? mined[Math.min(leadRank, mined.length - 1)] : null);
   const refPc = PC_NAMES.indexOf(referenceName);
   if (refPc < 0) fail(`no note ${referenceName}`);
   const base = frameOf(row, root, e), S = cells.slotsPerBar, phrases = phrasesOf(cells);
@@ -439,8 +448,9 @@ export function harmonize(row, cells, opts = {}) {
   const firstLines = given ? null : phrases.map(({ from, bars }, i) => {
     if (allPinned(from, bars)) { rec?.lead('first', i, from, bars, null); return null; }
     const mined = mineLines(row, cells, base, { from, bars, types: ['lead'], table }).lines;
-    rec?.lead('first', i, from, bars, mined);
-    return mined[0] ?? null;
+    const pick = ranked(mined);
+    if (leadRank) rec?.lead('first', i, from, bars, mined, null, pick); else rec?.lead('first', i, from, bars, mined);
+    return pick;
   });
   const leadNotesOf = (lines) => lines.flatMap((l) => (l ? l.notes : []));
 
@@ -481,7 +491,7 @@ export function harmonize(row, cells, opts = {}) {
     let newerWins = 0, cost = 0, count = 0;
     phrases.forEach(({ from, bars }, i) => {
       const { frames, targets: sub } = harmonyOver(chords, targets, from, bars, S);
-      const mined = mineLines(row, cells, frames, { from, bars, types: ['lead'], table, targets: sub }).lines, newer = mined[0] ?? null;
+      const mined = mineLines(row, cells, frames, { from, bars, types: ['lead'], table, targets: sub }).lines, newer = ranked(mined);
       const cur = held[i];
       let under = Infinity;
       if (cur) {
@@ -493,7 +503,7 @@ export function harmonize(row, cells, opts = {}) {
       if (useNewer) newerWins++;
       if (kept) { cost += (useNewer ? newer.perNote : under) * kept.notes.length; count += kept.notes.length; }
       info.push({ from, bars, cur, curTag: heldTags[i], under, newer, useNewer });
-      rec?.lead(tag, i, from, bars, mined, { cur, curTag: heldTags[i], under, useNewer });
+      if (leadRank) rec?.lead(tag, i, from, bars, mined, { cur, curTag: heldTags[i], under, useNewer }, newer); else rec?.lead(tag, i, from, bars, mined, { cur, curTag: heldTags[i], under, useNewer });
     });
     return { lines, tags, info, newerWins, perNote: count ? cost / count : 0 };
   };
@@ -549,7 +559,7 @@ export function harmonize(row, cells, opts = {}) {
 
   return {
     version: COMPOSER_HARMONY_VERSION, root: base.rootFraction, frameCentsEachSide: e, modulation, table,
-    lead: { phrases: final.lines, notes, kept: final.tags }, chords: final.chords, targets: final.targets, modulations: final.modulations, passes, exceptions,
+    lead: { phrases: final.lines, notes, kept: final.tags, ...(leadRank ? { rank: leadRank } : {}) }, chords: final.chords, targets: final.targets, modulations: final.modulations, passes, exceptions,
     settle: { cap: settlePasses, rounds: run.rounds.length, converged: run.converged, oscillated: run.oscillated, cycle: run.cycle, chosenRound: run.chosen,
       changedBarsPerRound: run.rounds.map((r) => r.changedBars.length), exceptionsPerRound: run.states.map((x) => x.exceptions), leadCostPerRound: run.states.map((x) => x.cost) },
   };
