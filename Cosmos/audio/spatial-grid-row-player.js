@@ -33,7 +33,10 @@ export const LATE_EVENT_TOLERANCE_SECONDS = LATE_CLAMP_TOLERANCE_SECONDS;
 // stats.budgetMisses. Active stars × A–D, doubled for one transient crossfade deck per star. (At the
 // historical 8 active stars this is exactly the 64 it replaces.) It stays a real cap: the typical
 // concurrent count is far lower, since a row voice only lives ROW_GATE + release.
-const MAX_ROW_OSC = ROW_ACTIVE_STARS * 4 * 2;
+// 2026-11-26: the active-star count is now a QUALITY-TIER budget (cosmos-quality.js rowActiveStars), so the
+// ceiling is derived per player from the live limit; ROW_ACTIVE_STARS stays the default (High/Ultra).
+export const rowVoiceBudget = activeStars => activeStars * 4 * 2;
+const MAX_ROW_OSC = rowVoiceBudget(ROW_ACTIVE_STARS);
 const VISUAL_ATTACK_SECONDS = 0.7;
 
 // ══ ROW VOICE TUNABLES ════════════════════════════════════════════════════════════════════════
@@ -59,10 +62,39 @@ const ROW_REVERB_WET = 0.35;        // wet send level — the dry/wet balance is
 const ROW_REVERB_PREDELAY = 0.03;   // seconds of pre-delay — separates the dry attack from the wash
 const ROW_REVERB_HIGHPASS_HZ = 200; // wet-only low-end roll-off so the tail doesn't accumulate rumble
 
+// PARKED voice (quality tier parkMutedEngine, rows silenced at the bed end of MIX): the same bookkeeping as a
+// real voice — budget charge, tone index, exposure ledger, visuals, MIDI — but no audio nodes at all. It honours
+// the handle contract the player uses (release / stop / onComplete) on a main-thread timer keyed to the audio
+// clock, so the budget frees and the deck forgets it at the moment a real voice's sources would have ended.
+export function ghostVoiceHandle(ctx, cost, endAt) {
+  let done = false, endTime = endAt, timer = null;
+  const callbacks = [];
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (timer) clearTimeout(timer);
+    for (const callback of callbacks.splice(0)) { try { callback(); } catch {} }
+  };
+  const endBy = at => {
+    if (done) return;
+    endTime = Math.min(endTime, at);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(finish, Math.max(0, (endTime - ctx.currentTime) * 1000));
+  };
+  endBy(endAt);
+  return {
+    cost, role: 'row', ghost: true,
+    release(at, release = 0.05) { endBy(at + Math.max(0.01, release)); },
+    stop(at) { endBy(at); },
+    onComplete(callback) { if (done) callback(); else callbacks.push(callback); },
+    currentGain() { return 0; },
+  };
+}
+
 // Procedural stereo impulse for the row reverb send: exponentially decaying noise, one-pole lowpassed
 // per channel so the tail reads darker/smoother than raw white noise. No assets — pure buffer synthesis,
 // same separation rule as the ambient bed's makeImpulse.
-function makeRowImpulse(ctx, seconds, decay, damping) {
+export function makeRowImpulse(ctx, seconds, decay, damping) {
   const rate = ctx.sampleRate, len = Math.max(1, Math.floor(rate * seconds));
   const buf = ctx.createBuffer(2, len, rate);
   for (let ch = 0; ch < 2; ch++) {
@@ -207,7 +239,11 @@ export class SpatialGridRowPlayer {
     this.master = context.createGain();
     this.master.gain.value = 0;
     this.master.connect(output);                    // dry path
+    this.output = output;
     this.reverb = this._buildReverbSend(output);    // wet send, tapped post-master (fades with enable)
+    this.reverbRoute = null;                        // null = own room; else an external input (shared reverb)
+    this.voiceBudget = MAX_ROW_OSC;                 // live: setActiveStarLimit
+    this.parked = false;                            // live: setParked
     this.enabled = false;
     this.rowFundamental = true;
     this.stars = new Map();
@@ -257,6 +293,38 @@ export class SpatialGridRowPlayer {
     this.master.gain.setValueAtTime(Math.max(0, this.master.gain.value), now);
     this.master.gain.linearRampToValueAtTime(this.enabled ? 1 : 0, now + CROSSFADE);
     if (!this.enabled) this.setField([], 0);
+  }
+
+  // Quality tier rowActiveStars: the per-player voice ceiling follows the live active-star limit (the limit on
+  // WHICH stars sound is flight-view's chooseSpatialRows; this is only the matching oscillator budget).
+  setActiveStarLimit(activeStars) {
+    const n = Math.max(1, Math.floor(Number(activeStars) || ROW_ACTIVE_STARS));
+    this.voiceBudget = rowVoiceBudget(n);
+    return this.voiceBudget;
+  }
+
+  // Quality tier parkMutedEngine, rows end: while parked every attack is a ghost (see ghostVoiceHandle) — the
+  // rows keep articulating and exposing the chord, feeding visuals and MIDI, but the audio thread gets nothing.
+  // Voices already sounding finish normally, so a park or unpark at the knob's end is never a cut.
+  setParked(parked) {
+    this.parked = !!parked;
+    return this.parked;
+  }
+
+  // Quality tier reverb: route the wet send into an external room instead of this player's own. `input` is the
+  // shared reverb's row-side input (cosmos-audio scales it by the rows' MIX level, since a shared room sits past
+  // the crossfade); null restores the player's own convolver. The idle convolver is left fully unwired, so the
+  // browser stops processing it. The SPACE knob (setReverbWet) keeps acting on the same wet gain either way.
+  setReverbRoute(input = null) {
+    if (!this.reverb || input === this.reverbRoute) return this.reverbRoute;
+    const { highpass, convolver, wet } = this.reverb;
+    try { highpass.disconnect(); } catch {}
+    try { convolver.disconnect(); } catch {}
+    try { wet.disconnect(); } catch {}
+    if (input) { highpass.connect(wet); wet.connect(input); }
+    else { highpass.connect(convolver); convolver.connect(wet); wet.connect(this.output); }
+    this.reverbRoute = input || null;
+    return this.reverbRoute;
   }
 
   setRowFundamental(enabled) {
@@ -652,11 +720,16 @@ export class SpatialGridRowPlayer {
     // timbre lowers the max simultaneous voices instead of inflating the real oscillator count. Classic
     // (today's single triangle) has cost 1, so this is byte-for-byte the previous budget behavior.
     const plan = planVoice(this.getRecipe('row'), { role: 'row', baseFreq: frequencyHz, timing: envelopePlan, sampleRate: this.ctx.sampleRate });
-    if (this.logicalVoiceCount + plan.cost > MAX_ROW_OSC) { this.stats.budgetMisses++; return; }
+    if (this.logicalVoiceCount + plan.cost > (this.voiceBudget ?? MAX_ROW_OSC)) { this.stats.budgetMisses++; return; }
     const endAt = when + envelopePlan.duration;
     // The renderer owns the oscillator graph, its detune-bus connections, and the gap-aware envelope; this
     // module owns note choice, stealing, budget, the star bus, and the visual/MIDI/exposure side-channels.
-    const handle = createInstrumentVoice({ ctx: this.ctx, destination: deck.gain, plan, when, detuneBus: this.detuneBus });
+    // Parked (rows silenced at the bed end of MIX on a parking tier): a ghost charges the same budget so which
+    // notes are admitted — and so what the rows expose — is identical to an audible field.
+    const handle = this.parked
+      ? ghostVoiceHandle(this.ctx, plan.cost, endAt)
+      : createInstrumentVoice({ ctx: this.ctx, destination: deck.gain, plan, when, detuneBus: this.detuneBus });
+    if (this.parked) this.stats.ghosts = (this.stats.ghosts || 0) + 1;
     const voice = {
       handle, cost: plan.cost, layer: action.layer, fraction: action.fraction,
       rawFraction: action.rawFraction, ratio: action.rawRatio, frequencyHz,
@@ -687,7 +760,7 @@ export class SpatialGridRowPlayer {
     if (Number.isFinite(soundedCents)) this.soundedTones.set(action.fraction, { cents: soundedCents, when });
     this.logicalVoiceCount += plan.cost;
     // A voice that plays out its full gate ends HERE (the handle's last source), not via _releaseLayer — so
-    // free its cost here too, or the count leaks up to MAX_ROW_OSC and every later attack is silently dropped.
+    // free its cost here too, or the count leaks up to the budget and every later attack is silently dropped.
     handle.onComplete(() => {
       deck.handles.delete(handle);
       if (deck.voices.get(action.layer)?.handle === handle) deck.voices.delete(action.layer);
@@ -794,7 +867,9 @@ export class SpatialGridRowPlayer {
       rowFundamental: this.rowFundamental,
       activeStars: [...this.stars.values()].filter(star => star.active).length,
       voices: this.logicalVoiceCount,
-      budget: MAX_ROW_OSC,
+      budget: this.voiceBudget,
+      parked: this.parked,
+      reverb: this.reverbRoute ? 'shared' : 'own',
       ...this.stats,
       stars: [...this.stars.values()].filter(star => star.active).map(star => {
         const program = star.currentDeck?.program || star.pending?.program;

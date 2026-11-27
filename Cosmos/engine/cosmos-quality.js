@@ -2,7 +2,8 @@
 //
 // ONE source of truth for every resource knob the flight engine spends CPU/GPU on:
 // worker concurrency, frontier reach, eviction depth, backing-store DPR, solve
-// backlog, the bloom-cloud range cull, the frame-rate cap, and the row voices' panning model.
+// backlog, the bloom-cloud range cull, the frame-rate cap, the row voices' panning model, and the
+// audio diet (sounding row stars, parking the muted engine at a MIX end, one shared short reverb).
 // flight-view.js reads the ACTIVE tier from here and pushes it into its module knobs
 // (see applyQuality there); this file stays pure data + detection so it is testable
 // headless (assert-cosmos-quality.mjs) with no DOM/engine coupling.
@@ -16,6 +17,7 @@
 // Each tier is a flat bag of budgets. Values are non-decreasing across QUALITY_ORDER
 // (the guard proves it) so "raise quality" only ever adds work, never removes it.
 export const ROW_PANNING_ORDER = ['equalpower', 'HRTF'];   // cheaper → dearer; tiers climb it, never descend
+export const REVERB_ORDER = ['shared', 'split'];           // cheaper → dearer, same contract
 export const QUALITY_TIERS = {
   // 2026-09-28: Low and Medium made stricter after a field report — an older MacBook on a lap overheated and
   // its audio crackled. Low now solves one shard at a time, reaches a cell less, and draws at 30 fps.
@@ -38,6 +40,17 @@ export const QUALITY_TIERS = {
     // Row-voice panning. 'HRTF' is true 3D (above/below, front/back) but runs a convolution per sounding star
     // on the audio thread — ~8× equal-power in a measured offline render. 'equalpower' keeps left/right.
     rowPanning: 'equalpower',
+    // 2026-11-26 AUDIO DIET (field report: a Ryzen 5 3500U / Vega 8 / 8 GB HP laptop still overloaded on audio
+    // with every pixel knob at Low). Three audio-thread budgets, all CPU and none of them harmony:
+    // Sounding row stars (each owns a filter → panner → gain chain, plus up to 4 notes and a crossfade deck) and
+    // the nearest-N set kept compiled ahead of them. 8 was the historical active count before the field widened.
+    rowActiveStars: 8,
+    rowPrewarmStars: 14,
+    // At a MIX end, stop building notes for the side that is muted: at full rows the bed makes no voices; at full
+    // bed the rows keep their clock, exposure, visuals and MIDI but build no audio nodes. Off = both stay warm.
+    parkMutedEngine: true,
+    // 'split' = two long rooms (rows 5 s, bed 4 s); 'shared' = one short room for rows, bed and lead.
+    reverb: 'shared',
     // Compose mode (E1, 2026-10-22, proposed): the Grid card's superrow budget Θ in nodes (Composer/core/superrow.js).
     // Compose itself is flat in Θ (the Composer probe); what grows is the build and E2's dust, hence a tier key.
     // Low's 16,384 is the card's own audition ceiling (ROW_MAX_PLAYBACK_ONSETS).
@@ -50,17 +63,20 @@ export const QUALITY_TIERS = {
     id: 'medium', label: 'Medium',
     poolCap: 2, spawn: 8, evict: 16, spawnMin: 4, dprCap: 1.5,
     solveBacklog: 60, bloomMaxRange: 1000, maxFps: Infinity, rowPanning: 'equalpower', composeBudget: 65536, dustMax: 3000,
+    rowActiveStars: 14, rowPrewarmStars: 22, parkMutedEngine: false, reverb: 'split',
   },
   high: {
     id: 'high', label: 'High',
     poolCap: 6, spawn: 10, evict: 20, spawnMin: 4, dprCap: 2,
     solveBacklog: 80, bloomMaxRange: Infinity,   // keep every rhythm
     maxFps: Infinity, rowPanning: 'HRTF', composeBudget: 262144, dustMax: 6000,
+    rowActiveStars: 20, rowPrewarmStars: 30, parkMutedEngine: false, reverb: 'split',
   },
   ultra: {
     id: 'ultra', label: 'Ultra',
     poolCap: 8, spawn: 12, evict: 24, spawnMin: 5, dprCap: 2,
     solveBacklog: 120, bloomMaxRange: Infinity, maxFps: Infinity, rowPanning: 'HRTF', composeBudget: 262144, dustMax: 10000,
+    rowActiveStars: 20, rowPrewarmStars: 30, parkMutedEngine: false, reverb: 'split',
   },
 };
 

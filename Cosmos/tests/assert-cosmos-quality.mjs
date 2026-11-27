@@ -1,7 +1,7 @@
 // Assertions for the Cosmos performance-quality authority: tier coverage, the
 // monotonicity contract (raising quality only ever adds work), the device-class
 // default detector, and — structurally — Avery's "never dumber harmony" rule.
-import { QUALITY_TIERS, QUALITY_ORDER, ROW_PANNING_ORDER, gpuClass, detectDefaultTier, devicePoolMax, resolveTier, createQualityPrefs, qualityWarning, QUALITY_STORAGE_KEY } from '../engine/cosmos-quality.js';
+import { QUALITY_TIERS, QUALITY_ORDER, ROW_PANNING_ORDER, REVERB_ORDER, gpuClass, detectDefaultTier, devicePoolMax, resolveTier, createQualityPrefs, qualityWarning, QUALITY_STORAGE_KEY } from '../engine/cosmos-quality.js';
 
 let PASS = true;
 const check = (name, ok, detail = '') => {
@@ -21,7 +21,7 @@ check('order runs low → ultra', QUALITY_ORDER.join(',') === 'low,medium,high,u
 
 console.log('\n[2] Monotonicity — raising quality only adds work, never removes it');
 // bloomMaxRange non-decreasing means a higher tier keeps MORE rhythms (bigger allowed range) — Low is strictest.
-const NUMERIC_BUDGETS = ['poolCap', 'spawn', 'evict', 'spawnMin', 'dprCap', 'solveBacklog', 'bloomMaxRange', 'maxFps', 'composeBudget', 'dustMax'];
+const NUMERIC_BUDGETS = ['poolCap', 'spawn', 'evict', 'spawnMin', 'dprCap', 'solveBacklog', 'bloomMaxRange', 'maxFps', 'composeBudget', 'dustMax', 'rowActiveStars', 'rowPrewarmStars'];
 for (const key of NUMERIC_BUDGETS) {
   let ok = true, prev = -Infinity, trail = [];
   for (const id of QUALITY_ORDER) { const v = QUALITY_TIERS[id][key]; trail.push(v); ok = ok && v >= prev; prev = v; }
@@ -33,6 +33,22 @@ for (const key of NUMERIC_BUDGETS) {
     rank.every(r => r >= 0) && rank.every((r, i) => i === 0 || r >= rank[i - 1]), QUALITY_ORDER.map(id => QUALITY_TIERS[id].rowPanning).join(' ≤ '));
   check('low caps the frame rate; high and ultra follow the display',
     QUALITY_TIERS.low.maxFps < 60 && QUALITY_TIERS.high.maxFps === Infinity && QUALITY_TIERS.ultra.maxFps === Infinity);
+}
+{
+  // AUDIO DIET (2026-11-26): the three audio-thread budgets.
+  const rank = QUALITY_ORDER.map(id => REVERB_ORDER.indexOf(QUALITY_TIERS[id].reverb));
+  check('every tier names a known reverb mode, and it never gets cheaper as quality rises',
+    rank.every(r => r >= 0) && rank.every((r, i) => i === 0 || r >= rank[i - 1]), QUALITY_ORDER.map(id => QUALITY_TIERS[id].reverb).join(' ≤ '));
+  const park = QUALITY_ORDER.map(id => QUALITY_TIERS[id].parkMutedEngine);
+  check('parkMutedEngine is a boolean on every tier, and once a tier stops parking no higher tier parks',
+    park.every(p => typeof p === 'boolean') && park.every((p, i) => i === 0 || !p || park[i - 1]), park.join(' → '));
+  check('every tier keeps at least as many stars compiled ahead as it sounds',
+    QUALITY_ORDER.every(id => QUALITY_TIERS[id].rowPrewarmStars >= QUALITY_TIERS[id].rowActiveStars && QUALITY_TIERS[id].rowActiveStars >= 1));
+  check('high and ultra keep today\'s audio (20 sounding / 30 warm, two rooms, no parking)',
+    ['high', 'ultra'].every(id => QUALITY_TIERS[id].rowActiveStars === 20 && QUALITY_TIERS[id].rowPrewarmStars === 30 &&
+      QUALITY_TIERS[id].reverb === 'split' && QUALITY_TIERS[id].parkMutedEngine === false));
+  check('low runs the full diet (fewer stars, one shared room, parking)',
+    QUALITY_TIERS.low.rowActiveStars < QUALITY_TIERS.high.rowActiveStars && QUALITY_TIERS.low.reverb === 'shared' && QUALITY_TIERS.low.parkMutedEngine === true);
 }
 console.log('\n[3] "Never dumber harmony" — enforced structurally');
 // If anyone ever tries to make harmony a quality knob, this fails. Horizon/pixels/CPU

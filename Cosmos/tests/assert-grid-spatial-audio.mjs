@@ -6,7 +6,7 @@ import { selectedGridRatioToneRows, setMix, currentMix, setAuditionListen, curre
   setHarmonySource, setHarmonyScale, currentHarmonyPolicy, currentSkyChord } from '../audio/cosmos-audio.js';
 import {
   CULLED_ROW_FUNDAMENTAL_HZ, CULLED_ROW_MAX_HZ, ROW_MICRO_GAP_SECONDS,
-  SpatialGridRowPlayer, culledGridRowFrequency, nearestCulledToneVoices,
+  SpatialGridRowPlayer, culledGridRowFrequency, nearestCulledToneVoices, rowVoiceBudget,
   nextRowLayerGapTicks, rowEnvelopePlan, shouldScheduleRowAction,
 } from '../audio/spatial-grid-row-player.js';
 import { getRecipe } from '../../Audio/voices/recipes.js';
@@ -356,7 +356,8 @@ console.log('\n  Voice budget accounting');
 // × A-D × a crossfade deck) silently starved a widened field: attacks stopped being scheduled and the
 // only evidence was stats.budgetMisses.
 check('the voice ceiling is derived from the active-star count, so widening the field cannot starve it',
-  rowPlayerSource.includes('ROW_ACTIVE_STARS * 4 * 2') && !/const MAX_ROW_OSC = \d+;/.test(rowPlayerSource));
+  rowVoiceBudget(ROW_ACTIVE_STARS) === ROW_ACTIVE_STARS * 4 * 2 && rowVoiceBudget(8) === 64 &&
+  rowPlayerSource.includes('const MAX_ROW_OSC = rowVoiceBudget(ROW_ACTIVE_STARS);') && !/const MAX_ROW_OSC = \d+;/.test(rowPlayerSource));
 // Short gated voices end via the renderer handle's completion, not _releaseLayer — the slot must be
 // freed exactly once on either path or the count leaks to MAX_ROW_OSC and all later attacks are silently
 // dropped. The instrument seam moved the oscillator graph into the handle, so this fixture simulates a
@@ -716,7 +717,7 @@ check('cockpit exposes the live local-tuning weight in voice-leading semitone un
   page.indexOf('id="lrc-tempo-slider"') < page.indexOf('id="lrc-tuning-slider"') &&
   flight.includes('setTuningStrength(tuningSliderEl.value)'));
 check('flight guards every compile with finalized ownership and movement budgets',
-  flight.includes('audioCompileEligibility(z)') && flight.includes('chooseSpatialRows(candidates, rowActiveIds)'));
+  flight.includes('audioCompileEligibility(z)') && flight.includes('chooseSpatialRows(candidates, rowActiveIds, { prewarmLimit: ROW_PREWARM, activeLimit: ROW_ACTIVE })'));
 
 // ── Two-clock safety valve (2026-08-18): setField is a SECOND reaper ─────────────────────────────────
 // Stars are created on the rAF clock (setField) but normally destroyed only in tick() (transport-worker

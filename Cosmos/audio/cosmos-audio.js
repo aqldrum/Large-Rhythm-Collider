@@ -12,7 +12,7 @@ import { CHORDS, START_CHORD_ID, chooseNextChord, candidateCosts, pushTabu, chor
 import { normalizeRootLadder, resetPhraseTracker, observePhraseBoundary, pushRecentRoot,
   classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary } from './sky-modulation.js';
 import { AUDIO_MODES, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
-import { SpatialGridRowPlayer, shouldScheduleRowAction } from './spatial-grid-row-player.js';
+import { SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
   DEFAULT_HARMONY_SOURCE, DEFAULT_HARMONY_TOLERANCE_CENTS, DEFAULT_SCALE_POLICY,
   HARMONY_SOURCES, SCALE_POLICIES, bedTargetsForPolicy, harmonyPolicyDefinitionKey,
@@ -174,6 +174,13 @@ const SCALED_RATE_HYSTERESIS = 0.06;   // only re-anchor the transport when the 
 const SPEED_ONSET_MIN = 0.5, SPEED_ONSET_MAX = 16, SPEED_ONSET_DEFAULT = 2.5;
 const REVERB_WET = 0.3;          // shared send level (also SPACE's ambient send at the knob midpoint — see setSpace)
 const REVERB_SECONDS = 4, REVERB_DECAY = 3;   // procedural impulse: exp-decaying noise burst, no assets
+// SHARED ROOM (quality tier reverb: 'shared', Low): ONE short convolver for rows, bed and lead instead of the
+// two long ones (rows 5 s + bed 4 s). In the 09-28 offline benchmark the two long rooms cost +570 ms per 20 s
+// render and one 2 s room +170. Dark like the row room (damped noise) so dense grids don't fizz. The browser
+// normalizes every impulse, so the shorter room is not quieter, only smaller. Tune by ear here.
+const SHARED_REVERB_SECONDS = 2, SHARED_REVERB_DECAY = 3.2, SHARED_REVERB_DAMPING = 0.15;
+// Parking (quality tier parkMutedEngine): how close to a MIX end counts as "at" it.
+const MIX_END_EPS = 1e-3;
 const ROOT_TOP_K = 8;            // how much of the ranked ladder the debug overlay shows
 // VOLUME knob (Phase 2.3): master gain AHEAD of the safety limiter; mute stays its own button. Engine
 // default is unity so nothing changes until the rail pushes its own value on startup.
@@ -326,6 +333,10 @@ let bedLiveOscCount = 0;          // REAL oscillators still rendering (freed in 
 // Bed counters for the telemetry panel. The bed has no worker and had no meters, which is exactly why
 // rotation could kill the audio while every existing meter read zero.
 const bedCounters = { created: 0, released: 0, refused: 0 };
+let sharedConv = null, bedSendMix = null, rowSendMix = null;   // shared room + its two mix-scaled sends (built lazily)
+let reverbMode = 'split', appliedReverbMode = 'split';         // quality-tier owned (setReverbMode)
+let parkMutedEngine = false;                                    // quality-tier owned (setParkMutedEngine)
+let rowActiveStarLimit = null;                                  // quality-tier owned (setRowActiveStars); null = player default
 let bedBus = null, reverbConv = null, reverbWet = null;   // bedBus -> muteGainNode (dry) and -> reverb -> muteGainNode (wet)
 
 // The selected palette's recipe for a role — the narrow accessor injected into the row player and read
@@ -488,7 +499,10 @@ export function initAudio() {
   gridRowPlayer.setEnabled(true);   // always on — rowsGain handles the crossfade
   gridRowPlayer.setRowFundamental(rowFundamental);
   gridRowPlayer.setPanningModel(rowPanningModel);
+  if (rowActiveStarLimit !== null) gridRowPlayer.setActiveStarLimit(rowActiveStarLimit);
   mix = 0; auditionListening = true; auditionPinned = false;
+  appliedReverbMode = 'split'; applyReverbMode();   // the graph above is the split wiring; switch if the tier says so
+  applyParking();
   skyChordId = START_CHORD_ID; skyTabu = pushTabu([], skyChordId, TABU_K); skyStep = -1; lastSyncedChordId = null;
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
   skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }; rootKeyCounter = 0; lastRootLadder = [];
@@ -540,7 +554,97 @@ export function setMix(x) {
   bedGain.gain.setTargetAtTime(bedLevel, now, 0.05);
   rowsGain.gain.cancelScheduledValues(now);
   rowsGain.gain.setTargetAtTime(rowsLevel, now, 0.05);
+  // The shared room sits PAST the crossfade, so its sends carry the same two levels (a convolver is linear:
+  // scaling before it equals scaling after, which is where the split rooms' returns are scaled).
+  if (bedSendMix) { bedSendMix.gain.cancelScheduledValues(now); bedSendMix.gain.setTargetAtTime(bedLevel, now, 0.05); }
+  if (rowSendMix) { rowSendMix.gain.cancelScheduledValues(now); rowSendMix.gain.setTargetAtTime(rowsLevel, now, 0.05); }
+  applyParking();
   return mix;
+}
+
+// ══ AUDIO DIET (quality tier, 2026-11-26) ══════════════════════════════════════════════════════════════
+// PARKING. Both engines normally stay warm across the whole MIX so the knob answers instantly. On a parking
+// tier, at a MIX end the muted side stops costing the audio thread anything:
+//   • full rows → the bed makes no voices (its swell brings it back, 1.5 s, the moment the knob moves). Not while
+//     MIDI out is on: bed voices are also the DAW's pad notes.
+//   • full bed  → the rows keep their clock, their exposure of the chord (the walk waits on it), their visuals and
+//     their MIDI, but every note is a ghost with no audio nodes (spatial-grid-row-player ghostVoiceHandle).
+function bedParked() { return parkMutedEngine && mix >= 1 - MIX_END_EPS && !cosmosMidi?.enabled; }
+function rowsParked() { return parkMutedEngine && mix <= MIX_END_EPS; }
+function applyParking() { gridRowPlayer?.setParked(rowsParked()); }
+
+export function setParkMutedEngine(on) {
+  parkMutedEngine = !!on;
+  applyParking();   // the bed side is read live by syncBedDegrees on the next tick
+  return parkMutedEngine;
+}
+
+// Quality tier rowActiveStars: the row player's voice ceiling follows the live active-star count. (Which stars
+// sound is flight-view's chooseSpatialRows; this only resizes the matching budget.) Remembered before audio exists.
+export function setRowActiveStars(n) {
+  rowActiveStarLimit = Math.max(1, Math.floor(Number(n) || 0)) || null;
+  if (rowActiveStarLimit !== null) gridRowPlayer?.setActiveStarLimit(rowActiveStarLimit);
+  return rowActiveStarLimit;
+}
+
+// Quality tier reverb: 'split' (two long rooms) or 'shared' (one short room). Remembered before audio exists,
+// rewired live on a tier change — a settings-change click at worst, like the panning switch.
+//   split : bedBus ─▶ reverbConv ─▶ reverbWet ─▶ bedGain        lead ─▶ reverbConv        rows: their own room
+//   shared: bedBus ─▶ bedSendMix ─▶ reverbWet ─▶ sharedConv ─▶ flightGain                 lead ─▶ bedSendMix
+//           rows' wet ─▶ rowSendMix ─▶ sharedConv
+// The idle convolver is unwired on both sides, so the browser stops running it.
+export function setReverbMode(mode) {
+  reverbMode = mode === 'shared' ? 'shared' : 'split';
+  applyReverbMode();
+  return reverbMode;
+}
+
+function applyReverbMode() {
+  if (!audioCtx || !reverbConv || !bedBus || !reverbWet || !leadReverbSend || !flightGain) return;
+  if (reverbMode === appliedReverbMode) return;
+  const now = audioCtx.currentTime;
+  if (reverbMode === 'shared') {
+    if (!sharedConv) {
+      sharedConv = audioCtx.createConvolver();
+      sharedConv.buffer = makeRowImpulse(audioCtx, SHARED_REVERB_SECONDS, SHARED_REVERB_DECAY, SHARED_REVERB_DAMPING);
+      bedSendMix = audioCtx.createGain();
+      rowSendMix = audioCtx.createGain();
+    }
+    bedSendMix.gain.setValueAtTime(Math.cos(mix * Math.PI / 2), now);
+    rowSendMix.gain.setValueAtTime(Math.sin(mix * Math.PI / 2), now);
+    try { bedBus.disconnect(reverbConv); } catch {}
+    try { leadReverbSend.disconnect(reverbConv); } catch {}
+    try { reverbConv.disconnect(); } catch {}
+    try { reverbWet.disconnect(); } catch {}
+    bedBus.connect(bedSendMix);
+    leadReverbSend.connect(bedSendMix);
+    bedSendMix.connect(reverbWet);
+    reverbWet.connect(sharedConv);
+    rowSendMix.connect(sharedConv);
+    sharedConv.connect(flightGain);
+    gridRowPlayer?.setReverbRoute(rowSendMix);
+  } else {
+    try { bedBus.disconnect(bedSendMix); } catch {}
+    try { leadReverbSend.disconnect(bedSendMix); } catch {}
+    try { bedSendMix?.disconnect(); } catch {}
+    try { reverbWet.disconnect(); } catch {}
+    try { rowSendMix?.disconnect(); } catch {}
+    try { sharedConv?.disconnect(); } catch {}
+    bedBus.connect(reverbConv);
+    leadReverbSend.connect(reverbConv);
+    reverbConv.connect(reverbWet);
+    reverbWet.connect(bedGain);
+    gridRowPlayer?.setReverbRoute(null);
+  }
+  appliedReverbMode = reverbMode;
+}
+
+export function audioDietState() {
+  return {
+    reverb: appliedReverbMode, parkMutedEngine, mix,
+    bedParked: bedParked(), rowsParked: rowsParked(),
+    rowActiveStars: rowActiveStarLimit, rowBudget: gridRowPlayer?.voiceBudget ?? null,
+  };
 }
 
 export function setAuditionListen(on) {
@@ -1256,6 +1360,7 @@ function finalizeStarChain(bs) {
 // New voice for one (star, degree): true JI cents of that pool slot (NOT the 12TET degree pitch),
 // scaled by gainForDev, register-spread by the star's distance octave. Silent-born, swells in.
 function createVoice(bs, degree, now) {
+  if (bedParked()) return null;   // AUDIO DIET: see syncBedDegrees
   const slot = bs.pool[degree]; if (!slot) return null;
   const ratio = 2 ** (slot.cents / 1200);
   const baseFreq = ROOT_HZ * ratio * (2 ** bs.octave);   // birth pitch only; the shared detune bus adds transposition
@@ -1325,6 +1430,10 @@ function syncBedDegrees(now) {
   const policyKey = harmonyPolicyDefinitionKey(policy);
   const chordChanged = lastSyncedChordId !== policyKey;
   lastSyncedChordId = policyKey;
+  if (bedParked()) {   // AUDIO DIET: full rows on a parking tier — the muted bed lets every voice go
+    for (const bs of bedStars.values()) for (const v of [...bs.oscMap.values()]) releaseVoice(bs, v, now, false);
+    return;
+  }
   for (const bs of bedStars.values()) {
     if (!bs.pool) continue;
     const desired = new Set(bedDegreesForPolicy(policy, skyRoot.cents, bs.pool));
@@ -1879,6 +1988,7 @@ export function stopAudio() {
   bedGain = null; rowsGain = null; auditionGain = null; masterVolume = null;
   flightGain = null; compositionGain = null; flightHold = null;   // COMPOSE MODE (E1)
   bedBus = null; reverbConv = null; reverbWet = null; leadFilter = null; leadReverbSend = null;
+  sharedConv = null; bedSendMix = null; rowSendMix = null; appliedReverbMode = 'split';   // AUDIO DIET (mode itself is the tier's, kept)
   mix = 0; auditionListening = true; auditionPinned = false;
 
   const teardown = () => {

@@ -17,7 +17,7 @@ import { approximateStarSize, buildTravelBloomSamples, travelBloomWeight } from 
 import { binarySearch } from './engine/oracle-core.js';
 // Phase 0 generative-music instrument: a dedicated audio layer, fully separate from the site's playback
 // engine (see cosmos-audio.js header). Cosmos owns wiring the lead voice + its live spatialization.
-import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset } from './audio/cosmos-audio.js';
+import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode } from './audio/cosmos-audio.js';
 // The RAIL owns the engine's user-facing state (rail-view.js mounts it; flight-boot restores it on entry).
 // Every parameter BOTH surfaces express — mute, mix, modulation, MIDI out — is written through railParams so
 // there is exactly one owner and the two surfaces cannot disagree. See the audio-lab section below.
@@ -126,7 +126,20 @@ let   renderScale = 1;     // live capped DPR — set once in resize(), reused b
 let   HIL_SPAWN_MIN = _q0.spawnMin;   // tier-owned floor for the adaptive reach under load
 let   SOLVE_BACKLOG = _q0.solveBacklog; // tier-owned backlog above which the frontier starts shrinking
 let   MAX_FPS = _q0.maxFps;             // tier-owned frame-rate cap (Infinity = follow the display)
+let   ROW_ACTIVE = _q0.rowActiveStars ?? ROW_ACTIVE_STARS;     // tier-owned sounding row stars (audio diet)
+let   ROW_PREWARM = _q0.rowPrewarmStars ?? ROW_PREWARM_STARS;  // tier-owned nearest-N kept compiled ahead of them
 let   hilSpawn = HIL_SPAWN;// live (eased) frontier reach in the cube
+// Audio diet (2026-11-26): the three audio-thread budgets. Live: a smaller active count drops the farthest
+// sounding stars on the next membership pass (they fade out like any star leaving the field).
+function applyAudioDiet(q) {
+  const active = q.rowActiveStars ?? ROW_ACTIVE_STARS, prewarm = q.rowPrewarmStars ?? ROW_PREWARM_STARS;
+  if (active !== ROW_ACTIVE || prewarm !== ROW_PREWARM) fieldMembershipDirty = true;
+  ROW_ACTIVE = active; ROW_PREWARM = prewarm;
+  setRowActiveStars(ROW_ACTIVE);
+  setParkMutedEngine(!!q.parkMutedEngine);
+  setReverbMode(q.reverb);
+}
+
 // applyQuality — re-point every live knob to a tier and push the cheap-live parts into the running engine
 // at once: the concurrency gate (cosmos.poolSize, physical workers stay warm), the DPR clamp (via resize),
 // and — hilbert only — the fog/evict shell. Called whenever qualityPrefs changes (pill tap or the dev
@@ -139,6 +152,7 @@ function applyQuality(id) {
   HIL_SPAWN = q.spawn; HIL_EVICT = q.evict; HIL_SPAWN_MIN = q.spawnMin;
   SOLVE_BACKLOG = q.solveBacklog; DPR_CAP = q.dprCap; MAX_FPS = q.maxFps;
   setRowPanning(q.rowPanning);   // live: re-models stars already sounding
+  applyAudioDiet(q);
   hilSpawn = Math.min(hilSpawn, HIL_SPAWN);   // a downshift bites immediately; recovery re-eases upward
   if (cosmos) {
     cosmos.poolSize = Math.min(q.poolCap, poolPhysicalMax);   // throttle concurrency; workers stay alive
@@ -1375,6 +1389,7 @@ export function ensureFlight(canvas, hudEl) {
   for (const name of Object.keys(VIEW_OPTIONS)) applyViewOption(name, viewOptions.get(name));
   paintQualitySection();   // quality is never reset on entry — it is the listener's saved choice
   setRowPanning(currentQuality().rowPanning);
+  applyAudioDiet(currentQuality());
   resetChordOverlay();
   last = performance.now();
   requestAnimationFrame(loop);
@@ -2246,7 +2261,7 @@ function updateGridRowField(membershipPositions, posePositions, basis, translate
   // non-null) so it stays active while its current-chord replacement compiles — that hole-free behavior
   // rides on the original `ready` stamp at candidate-build and is unchanged. (If a future path ever lands
   // a program synchronously between here and the active read, restore the re-read + a second call.)
-  const selection = chooseSpatialRows(candidates, rowActiveIds);
+  const selection = chooseSpatialRows(candidates, rowActiveIds, { prewarmLimit: ROW_PREWARM, activeLimit: ROW_ACTIVE });
   rowPrewarmIds = new Set(selection.prewarm.map(candidate => candidate.id));
   const validRequestKeys = new Set();
   for (const candidate of selection.prewarm) requestRowProgram(candidate, root, policy, selectionKey, validRequestKeys);
@@ -2729,7 +2744,7 @@ function renderSkyDebug(now) {
   lines.push(`trail  ${s.tabu.map(c => c.symbol).join(' → ')}`);
   if (s.gridRows) {
     const compiler = rowCompiler?.snapshot() || { queued: 0, compiling: 0, completed: 0, cancelled: 0, errors: 0 };
-    lines.push(`rows   ${s.gridRows.activeStars}/${ROW_ACTIVE_STARS} active · ${rowPrewarmIds.size}/${ROW_PREWARM_STARS} warm · ${s.gridRows.voices}/${s.gridRows.budget} voices · ${s.gridRows.budgetMisses} budget misses`);
+    lines.push(`rows   ${s.gridRows.activeStars}/${ROW_ACTIVE} active · ${rowPrewarmIds.size}/${ROW_PREWARM} warm · ${s.gridRows.voices}/${s.gridRows.budget} voices · ${s.gridRows.budgetMisses} budget misses${s.gridRows.parked ? ' · PARKED' : ''} · reverb ${s.gridRows.reverb}`);
     lines.push(`tone cap  ${CULLED_ROW_MAX_VOICES_PER_TONE} each · ${s.gridRows.toneCapMisses} rejected · ${s.gridRows.toneCapEvictions} farther voices swapped`);
     lines.push(`worker q${compiler.queued} c${compiler.compiling} done${compiler.completed} cancel${compiler.cancelled} err${compiler.errors} last${compiler.lastCompileMs?.toFixed?.(1) || 0}ms`);
     for (const star of s.gridRows.stars) lines.push(`  #${star.id} ${star.events} ticks · ${star.selectedRatios} ratios · ${star.voices} voices${star.pendingKey ? ' [swap pending]' : ''}`);
