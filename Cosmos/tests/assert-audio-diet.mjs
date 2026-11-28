@@ -97,21 +97,44 @@ console.log('\n[2] Parked rows: ghost notes — the bookkeeping without the node
   check('…exactly once', done === 1);
 }
 
-console.log('\n[3] The row player\'s reverb route');
+console.log('\n[3] The row player\'s reverb route — crossfaded (2026-11-27)');
 {
   const ctx = makeCtx();
   const out = ctx.createGain();
   const player = new SpatialGridRowPlayer(ctx, out, null, null, null, role => getRecipe('classic', role));
-  const { highpass, convolver, wet } = player.reverb;
-  check('born on its own room: highpass → convolver → wet → output',
-    highpass.outs.includes(convolver) && convolver.outs.includes(wet) && wet.outs.includes(out));
+  const { highpass, ownIn, convolver, wet, send } = player.reverb;
+  const at = t => { ctx.currentTime = t; player.tick(t, t + 0.25, 0, 0); };
+  const lastCall = node => node.gain.calls[node.gain.calls.length - 1];
+  check('born on its own room: highpass → ownIn → convolver → wet → output',
+    highpass.outs.includes(ownIn) && ownIn.outs.includes(convolver) && convolver.outs.includes(wet) && wet.outs.includes(out));
   const shared = ctx.createGain();
   player.setReverbRoute(shared);
-  check('routed to a shared room: highpass → wet → shared input, own convolver fully unwired',
-    highpass.outs.length === 1 && highpass.outs[0] === wet && wet.outs.length === 1 && wet.outs[0] === shared &&
-    convolver.outs.length === 0 && inputsOf(ctx, convolver).length === 0 && player.debugState().reverb === 'shared');
+  check('routed to a shared room: highpass → send → shared input, the send fading IN (not stepped)',
+    highpass.outs.includes(send) && send.outs.length === 1 && send.outs[0] === shared &&
+    lastCall(send)?.[0] === 'setTargetAtTime' && player.debugState().reverb === 'shared');
+  check('…while the own room keeps its output wired (its tail rings out) and only its INPUT fades',
+    convolver.outs.includes(wet) && wet.outs.includes(out) && lastCall(ownIn)?.[0] === 'setTargetAtTime' && lastCall(ownIn)[1] === 0);
+  at(4.9);
+  check('still ringing just before the 5 s tail is over', player.roomWired.own && convolver.outs.length === 1);
+  at(5.4);
+  check('past the tail the own convolver is fully unwired (the browser stops running it)',
+    !player.roomWired.own && convolver.outs.length === 0 && inputsOf(ctx, convolver).length === 0 && !highpass.outs.includes(ownIn));
   player.setReverbRoute(null);
-  check('…and back to its own room', highpass.outs[0] === convolver && convolver.outs[0] === wet && wet.outs[0] === out && wet.outs.length === 1);
+  check('back to its own room: rewired, its input fading in from silence',
+    highpass.outs.includes(ownIn) && ownIn.outs[0] === convolver && convolver.outs[0] === wet && wet.outs[0] === out &&
+    ownIn.gain.calls.some(c => c[0] === 'setValueAtTime' && c[1] === 0) && lastCall(ownIn)?.[0] === 'setTargetAtTime');
+  check('…the shared send fades out before it is unwired', send.outs.length === 1 && lastCall(send)?.[1] === 0);
+  at(5.7);
+  check('…and is unwired a moment later', !player.roomWired.send && send.outs.length === 0 && !highpass.outs.includes(send));
+  player.setReverbRoute(shared);
+  at(6.0);
+  player.setReverbRoute(null);   // a flip-flop inside the tail
+  at(20);
+  check('a flip-flop never unwires the room that ended up live', player.roomWired.own && convolver.outs[0] === wet && wet.outs[0] === out);
+  player.setReverbRoute(shared, { immediate: true });
+  check('immediate (audio birth): the idle room is unwired at once', !player.roomWired.own && convolver.outs.length === 0);
+  player.setReverbWet(0.5);
+  check('SPACE reaches the shared send too', lastCall(send)?.[0] === 'setTargetAtTime' && lastCall(send)[1] === 0.5);
 }
 
 console.log('\n[4] cosmos-audio: the shared room and parking, booted on the mock');
@@ -135,8 +158,9 @@ const live = () => convolvers().filter(c => c.outs.length || inputsOf(ctx, c).le
   const on = live();
   check('exactly one convolver is wired, and it returns past the MIX crossfade (into flightGain)',
     on.length === 1 && on[0].outs.length === 1 && on[0].outs[0] === flightGain, `${on.length} live of ${convolvers().length}`);
-  const sends = inputsOf(ctx, on[0]);
-  check('it is fed by two sends (bed+lead, rows)', sends.length === 2);
+  const fade = inputsOf(ctx, on[0]);
+  const sends = fade.length === 1 ? inputsOf(ctx, fade[0]) : [];
+  check('it is fed, through its input fade, by two sends (bed+lead, rows)', fade.length === 1 && sends.length === 2);
   audio.setMix(1);
   // One send is reverbWet (it carries SPACE, 0.3; the bed's mix level rides one stage upstream of it), the other
   // is the row send, which carries the rows' MIX level directly.
@@ -146,13 +170,18 @@ const live = () => convolvers().filter(c => c.outs.length || inputsOf(ctx, c).le
 }
 audio.setReverbMode('split');
 {
+  check('switched to split live: both long rooms wired at once, the shared room still ringing its tail',
+    live().length === 3 && audio.audioDietState().roomsWired.shared, `${live().length} live`);
+  advance(2.5);
   const on = live();
-  check('switched to split live: two rooms wired (bed + rows), the shared one unwired',
-    on.length === 2 && on.every(c => c.outs.length === 1 && c.outs[0] !== flightGain), `${on.length} live`);
+  check('…and once the 2 s shared tail is over: two rooms (bed + rows), the shared one unwired',
+    on.length === 2 && on.every(c => c.outs.length === 1 && c.outs[0] !== flightGain) && !audio.audioDietState().roomsWired.shared, `${on.length} live`);
   const bedRoom = on.find(c => c.outs[0].outs.includes(bedGain));
   check('the bed\'s room returns through bedGain again (today\'s graph)', !!bedRoom);
   audio.setReverbMode('shared');
-  check('…and back to one shared room', live().length === 1);
+  check('back to shared: the long rooms ring out first (no tail cut)', live().length === 3);
+  advance(5.5);
+  check('…then one shared room', live().length === 1 && !audio.audioDietState().roomsWired.split);
 }
 {
   audio.setParkMutedEngine(true);

@@ -17,7 +17,7 @@ import { approximateStarSize, buildTravelBloomSamples, travelBloomWeight } from 
 import { binarySearch } from './engine/oracle-core.js';
 // Phase 0 generative-music instrument: a dedicated audio layer, fully separate from the site's playback
 // engine (see cosmos-audio.js header). Cosmos owns wiring the lead voice + its live spatialization.
-import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode } from './audio/cosmos-audio.js';
+import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode, audioDietState } from './audio/cosmos-audio.js';
 // The RAIL owns the engine's user-facing state (rail-view.js mounts it; flight-boot restores it on entry).
 // Every parameter BOTH surfaces express — mute, mix, modulation, MIDI out — is written through railParams so
 // there is exactly one owner and the two surfaces cannot disagree. See the audio-lab section below.
@@ -48,6 +48,7 @@ import { composeViewFrames } from './ui/view-frame.js';
 import { CHASE_DEFAULTS, chaseOptions, chasePose, smoothstep, stepChaseProgress } from './ui/chase-camera.js';
 import { drawPlayerShip } from './ui/player-ship.js';
 import { QUALITY_ORDER, QUALITY_TIERS, createQualityPrefs, qualityWarning, devicePoolMax, resolveTier } from './engine/cosmos-quality.js';
+import { createTierRamp } from './engine/tier-ramp.js';
 // The help popup's VIEW section (constellations · gravity · camera · screen) and the on-screen chord name.
 import { VIEW_OPTIONS, createViewOptions, constellationPatch, gravityHeld, gravityControlLabel } from './ui/view-options.js';
 import { chordLabel } from './ui/chord-label.js';
@@ -140,18 +141,27 @@ function applyAudioDiet(q) {
   setReverbMode(q.reverb);
 }
 
-// applyQuality — re-point every live knob to a tier and push the cheap-live parts into the running engine
-// at once: the concurrency gate (cosmos.poolSize, physical workers stay warm), the DPR clamp (via resize),
-// and — hilbert only — the fog/evict shell. Called whenever qualityPrefs changes (pill tap or the dev
-// handle); on the tier that matches today's shipped constants it is exactly behavior-preserving. Harmony is
-// never touched here.
+// applyQuality — a pill tap (or the dev handle) STARTS a staged change to that tier (engine/tier-ramp.js): every
+// cut lands at once, every dearer budget climbs a stage at a time (audio first), each stage holding while the
+// main thread is strained. 2026-11-27: applying Low → High in one instant overloaded the whole machine — other
+// apps' audio stuttered too. The pills and the warning read the DESTINATION (activeQualityId) at once; the
+// engine reads the APPLIED stage (appliedQuality()). Harmony is never touched here.
 function applyQuality(id) {
   const q = resolveTier(id);
-  const prevRange = currentQuality().bloomMaxRange;   // capture before the id flips
   activeQualityId = q.id;
+  tierRamp.start(q, performance.now());
+  return q.id;
+}
+// applyQualityStage — re-point every live knob to one tier bag (a ramp stage, or the target itself) and push
+// the cheap-live parts into the running engine: the concurrency gate (cosmos.poolSize, physical workers stay
+// warm), the DPR clamp (via resize), and — hilbert only — the fog/evict shell. On the tier that matches today's
+// shipped constants it is exactly behavior-preserving.
+function applyQualityStage(q) {
+  const prevRange = appliedTierBag ? appliedTierBag.bloomMaxRange : q.bloomMaxRange;
+  appliedTierBag = q;
   HIL_SPAWN = q.spawn; HIL_EVICT = q.evict; HIL_SPAWN_MIN = q.spawnMin;
   SOLVE_BACKLOG = q.solveBacklog; DPR_CAP = q.dprCap; MAX_FPS = q.maxFps;
-  setRowPanning(q.rowPanning);   // live: re-models stars already sounding
+  setRowPanning(q.rowPanning);   // new stars at once; stars already sounding migrate one quiet star at a time
   applyAudioDiet(q);
   hilSpawn = Math.min(hilSpawn, HIL_SPAWN);   // a downshift bites immediately; recovery re-eases upward
   if (cosmos) {
@@ -164,8 +174,11 @@ function applyQuality(id) {
     }
   }
   if (cv && ctx) resize();   // re-clamp the backing store to the new DPR cap
-  return q.id;
+  return q;
 }
+let appliedTierBag = null;   // the stage the engine is actually running (null until flight entry)
+const appliedQuality = () => appliedTierBag || currentQuality();
+const tierRamp = createTierRamp({ apply: applyQualityStage });
 // Star bloom is CLICK-GATED: the ambient field stays a clean starry sky, and only the focused (clicked)
 // star renders its cardinality-sphere point cloud — the FULL cloud, no point cap. Clicking a star focuses
 // it (priority-solves via cosmos.setFocus if unsolved) and streams its whole cloud in; clicking empty
@@ -944,7 +957,7 @@ function pumpBlooms() {
     while (bloomInFlight < FOCUS_FETCH_CONC && e.next < e.plan.length) {
       const A = e.plan[e.next++]; bloomInFlight++; e.pending = (e.pending || 0) + 1;   // per-bloom in-flight: Compose waits for 0 (E1)
       pool.dispatch({ op: 'bloomShard', grid: g, A })
-        .then(r => { bloomInFlight--; e.pending--; if (r && r.systems) { const maxRange = currentQuality().bloomMaxRange; for (const s of r.systems) { if (bloomRange(s) > maxRange) continue; e.systems.push(s); if (s.c < e.cmin) e.cmin = s.c; if (s.c > e.cmax) e.cmax = s.c; } } })
+        .then(r => { bloomInFlight--; e.pending--; if (r && r.systems) { const maxRange = appliedQuality().bloomMaxRange; for (const s of r.systems) { if (bloomRange(s) > maxRange) continue; e.systems.push(s); if (s.c < e.cmin) e.cmin = s.c; if (s.c > e.cmax) e.cmax = s.c; } } })
         .catch(() => { bloomInFlight--; e.pending--; });
     }
   }
@@ -969,7 +982,7 @@ const composeMode = createComposeMode({
   performer: composePlayer,
   gather: composeGather,
   now: () => performance.now(),
-  budget: () => composeBudgetFor(currentQuality()),
+  budget: () => composeBudgetFor(appliedQuality()),
   trace: true, dust: DUST_POOL_MAX,   // COMPOSE DUST (E2): the trace and the rhythm's sampled onsets, taken off the spec before it plays
 });
 /** the Compose mode, for E2 and the console (state, info(), on(type, fn)) */
@@ -986,7 +999,7 @@ composeMode.on('refused', () => refreshComposeCard());
 // The director (engine/compose-choreo.js) turns the Compose mode's events into a frame a flight frame; the renderer
 // (ui/compose-dust.js) paints it on the orb's veil, which expands into the canvas while the composition plays and follows
 // the range level as the player flies away. Under a full veil the loop skips every layer the veil hides. Idle: nothing.
-const composeDust = createDustDirector({ caps: () => dustCaps(currentQuality()) });
+const composeDust = createDustDirector({ caps: () => dustCaps(appliedQuality()) });
 const dustRenderer = createDustRenderer();
 let dustBasis = null, dustCovering = false;   // the last frame's view basis (the dust's origins) · the veil covered everything
 const wallSeconds = () => performance.now() / 1000;
@@ -1360,6 +1373,10 @@ export function ensureFlight(canvas, hudEl) {
   // a tap. forget() drops the saved choice and returns to the detected tier.
   if (typeof window !== 'undefined') window.__cosmosQuality = {
     get: () => activeQualityId, set: id => qualityPrefs.set(id), forget: () => qualityPrefs.forget(),
+    // A staged change in flight: what the engine runs now vs where it is headed (field testing a tier switch).
+    ramp: () => ({ target: activeQualityId, pending: tierRamp.pending, frameGapMs: tierRamp.frameGap, ...tierRamp.stats,
+      applied: tierRamp.applied && Object.fromEntries(Object.entries(tierRamp.applied).filter(([k]) => k !== 'label')),
+      audio: audioDietState() }),
     tiers: QUALITY_ORDER, detected: qualityPrefs.detected, gpu: qualityPrefs.gpu,   // gpu: what detection saw (field testing)
   };
   // Note-constellation tuning handle, same precedent and same reason: no UI exists yet, and these want to
@@ -1388,8 +1405,7 @@ export function ensureFlight(canvas, hudEl) {
   viewOptions.resetForEntry();
   for (const name of Object.keys(VIEW_OPTIONS)) applyViewOption(name, viewOptions.get(name));
   paintQualitySection();   // quality is never reset on entry — it is the listener's saved choice
-  setRowPanning(currentQuality().rowPanning);
-  applyAudioDiet(currentQuality());
+  tierRamp.jump(currentQuality());   // entry: nothing is running yet, so the saved tier lands whole (no staging)
   resetChordOverlay();
   last = performance.now();
   requestAnimationFrame(loop);
@@ -2801,6 +2817,7 @@ function loop() {
   // display on an even every-other-frame cadence at 30 fps instead of drifting between 1 and 3 frames.
   if (now - last < 1000 / MAX_FPS - 2) return;
   let dt = (now - last) / 1000; last = now; dt = Math.min(dt, 0.05);
+  tierRamp.tick(now);   // a staged QUALITY change: the next stage, unless this machine is visibly strained
   const ridingWeb = stepWebReturn(now, dt);
   stepControls(dt, !ridingWeb);
   // Motion mode for the audio telemetry, measured AFTER the camera has been stepped. Rotation and

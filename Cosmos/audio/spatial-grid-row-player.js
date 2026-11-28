@@ -61,6 +61,16 @@ const ROW_REVERB_DAMPING = 0.12;    // one-pole lowpass on the impulse noise (lo
 const ROW_REVERB_WET = 0.35;        // wet send level — the dry/wet balance is this mode's "sustain" control
 const ROW_REVERB_PREDELAY = 0.03;   // seconds of pre-delay — separates the dry attack from the wash
 const ROW_REVERB_HIGHPASS_HZ = 200; // wet-only low-end roll-off so the tail doesn't accumulate rumble
+// TIER CHANGES, smoothed (2026-11-27 — a Low → High tap overloaded the machine; see engine/tier-ramp.js).
+// A room swap never cuts a tail: the new room's input fades in, the old room's input fades out, and the old
+// room keeps its output wired until its own tail has rung out — only then is it unwired (so the browser
+// stops running it). A panning-model swap re-models ONE star at a time, preferring a star with nothing
+// sounding, so no note jumps between panners mid-ring.
+export const ROOM_FADE_TC = 0.03;            // setTargetAtTime constant for a room's input fade (≈ 0.1 s to settle)
+export const ROOM_UNWIRE_MARGIN = 0.3;       // seconds past a room's tail before its nodes are unwired
+const ROOM_SEND_UNWIRE_SECONDS = 0.2;        // the shared send has no tail of its own here — only its fade
+export const PANNING_MIGRATE_GAP = 0.12;     // seconds between two stars changing panning model
+export const PANNING_MIGRATE_WAIT = 0.5;     // …and how long to wait for a quiet star before taking a sounding one
 
 // PARKED voice (quality tier parkMutedEngine, rows silenced at the bed end of MIX): the same bookkeeping as a
 // real voice — budget charge, tone index, exposure ledger, visuals, MIDI — but no audio nodes at all. It honours
@@ -240,8 +250,13 @@ export class SpatialGridRowPlayer {
     this.master.gain.value = 0;
     this.master.connect(output);                    // dry path
     this.output = output;
+    this.wetLevel = ROW_REVERB_WET;                 // SPACE's row level, carried by whichever room is live
     this.reverb = this._buildReverbSend(output);    // wet send, tapped post-master (fades with enable)
     this.reverbRoute = null;                        // null = own room; else an external input (shared reverb)
+    this.roomWired = { own: true, send: false };    // which room paths currently have edges
+    this.roomUnwireAt = { own: Infinity, send: Infinity };   // audio-clock time each idle path is unwired
+    this.panningMigrateAt = 0;                      // earliest audio time the next star may change panning model
+    this.panningWaitSince = null;                   // when the migration started waiting for a quiet star
     this.voiceBudget = MAX_ROW_OSC;                 // live: setActiveStarLimit
     this.parked = false;                            // live: setParked
     this.enabled = false;
@@ -265,25 +280,32 @@ export class SpatialGridRowPlayer {
     this.setListenerPose(AUDIO_LISTENER_FORWARD, AUDIO_LISTENER_UP);
   }
 
-  // One shared reverb for every row voice: master -> pre-delay -> highpass -> convolver -> wet -> output.
+  // One shared reverb for every row voice: master -> pre-delay -> highpass -> ownIn -> convolver -> wet -> output.
   // Tapped off master (post the enable crossfade) so the wash fades in/out with the mode. Distance gain
   // and HRTF panning happen per-star upstream of master, so the send already carries spatialized signal.
+  // ownIn is the room's input fade; `send` (highpass -> send -> an external room) carries the same SPACE level
+  // when the tier routes the rows into a shared room instead (setReverbRoute).
   _buildReverbSend(output) {
     const preDelay = this.ctx.createDelay(1);
     preDelay.delayTime.value = ROW_REVERB_PREDELAY;
     const highpass = this.ctx.createBiquadFilter();
     highpass.type = 'highpass';
     highpass.frequency.value = ROW_REVERB_HIGHPASS_HZ;
+    const ownIn = this.ctx.createGain();
+    ownIn.gain.value = 1;
     const convolver = this.ctx.createConvolver();
     convolver.buffer = makeRowImpulse(this.ctx, ROW_REVERB_SECONDS, ROW_REVERB_DECAY, ROW_REVERB_DAMPING);
     const wet = this.ctx.createGain();
-    wet.gain.value = ROW_REVERB_WET;
+    wet.gain.value = this.wetLevel;
+    const send = this.ctx.createGain();
+    send.gain.value = this.wetLevel;
     this.master.connect(preDelay);
     preDelay.connect(highpass);
-    highpass.connect(convolver);
+    highpass.connect(ownIn);
+    ownIn.connect(convolver);
     convolver.connect(wet);
     wet.connect(output);
-    return { preDelay, highpass, convolver, wet };
+    return { preDelay, highpass, ownIn, convolver, wet, send };
   }
 
   setEnabled(enabled) {
@@ -313,18 +335,63 @@ export class SpatialGridRowPlayer {
 
   // Quality tier reverb: route the wet send into an external room instead of this player's own. `input` is the
   // shared reverb's row-side input (cosmos-audio scales it by the rows' MIX level, since a shared room sits past
-  // the crossfade); null restores the player's own convolver. The idle convolver is left fully unwired, so the
-  // browser stops processing it. The SPACE knob (setReverbWet) keeps acting on the same wet gain either way.
-  setReverbRoute(input = null) {
+  // the crossfade); null restores the player's own convolver. CROSSFADED: the new path's input fades in, the
+  // old one's fades out, and the old room stays wired until its tail has rung out (tick → _unwireIdleRooms);
+  // `immediate` (audio birth only — nothing is ringing yet) skips the fades and unwires the idle path now.
+  // The SPACE knob (setReverbWet) acts on both the room's wet and the send, so either path carries it.
+  setReverbRoute(input = null, { immediate = false } = {}) {
     if (!this.reverb || input === this.reverbRoute) return this.reverbRoute;
-    const { highpass, convolver, wet } = this.reverb;
-    try { highpass.disconnect(); } catch {}
-    try { convolver.disconnect(); } catch {}
-    try { wet.disconnect(); } catch {}
-    if (input) { highpass.connect(wet); wet.connect(input); }
-    else { highpass.connect(convolver); convolver.connect(wet); wet.connect(this.output); }
+    const { highpass, ownIn, convolver, wet, send } = this.reverb;
+    const now = this.ctx.currentTime;
+    if (input) {
+      if (this.roomWired.send) this._unwireRoom('send');   // a different external room: re-aim the send
+      send.gain.cancelScheduledValues(now); send.gain.setValueAtTime(0, now);
+      highpass.connect(send); send.connect(input);
+      this.roomWired.send = true;
+      this._fadeRoom(send, this.wetLevel, now, immediate);
+      this._fadeRoom(ownIn, 0, now, immediate);
+      this.roomUnwireAt = { own: now + ROW_REVERB_SECONDS + ROOM_UNWIRE_MARGIN, send: Infinity };
+    } else {
+      if (!this.roomWired.own) {
+        ownIn.gain.cancelScheduledValues(now); ownIn.gain.setValueAtTime(0, now);
+        highpass.connect(ownIn); ownIn.connect(convolver); convolver.connect(wet); wet.connect(this.output);
+        this.roomWired.own = true;
+      }
+      this._fadeRoom(ownIn, 1, now, immediate);
+      if (this.roomWired.send) this._fadeRoom(send, 0, now, immediate);
+      this.roomUnwireAt = { own: Infinity, send: this.roomWired.send ? now + ROOM_SEND_UNWIRE_SECONDS : Infinity };
+    }
     this.reverbRoute = input || null;
+    if (immediate) this._unwireIdleRooms(Infinity);
     return this.reverbRoute;
+  }
+
+  _fadeRoom(node, level, now, immediate) {
+    const g = node.gain;
+    g.cancelScheduledValues(now);
+    if (immediate) { g.setValueAtTime(level, now); return; }
+    g.setValueAtTime(g.value, now);
+    g.setTargetAtTime(level, now, ROOM_FADE_TC);
+  }
+
+  _unwireRoom(path) {
+    const { highpass, ownIn, convolver, wet, send } = this.reverb;
+    if (path === 'own') {
+      try { highpass.disconnect(ownIn); } catch {}
+      for (const node of [ownIn, convolver, wet]) { try { node.disconnect(); } catch {} }
+    } else {
+      try { highpass.disconnect(send); } catch {}
+      try { send.disconnect(); } catch {}
+    }
+    this.roomWired[path] = false;
+    this.roomUnwireAt[path] = Infinity;
+  }
+
+  // Unwire whichever room path is idle and past its tail. Never the live one, however a flip-flop timed it.
+  _unwireIdleRooms(now) {
+    if (!this.reverb) return;
+    if (this.roomWired.own && this.reverbRoute && now >= this.roomUnwireAt.own) this._unwireRoom('own');
+    if (this.roomWired.send && !this.reverbRoute && now >= this.roomUnwireAt.send) this._unwireRoom('send');
   }
 
   setRowFundamental(enabled) {
@@ -336,16 +403,54 @@ export class SpatialGridRowPlayer {
   // together off one control (ROW_REVERB_WET is the default, reproduced at the knob midpoint).
   setReverbWet(level) {
     if (!this.reverb) return;
-    this.reverb.wet.gain.setTargetAtTime(Math.max(0, Number(level) || 0), this.ctx.currentTime, 0.1);
+    this.wetLevel = Math.max(0, Number(level) || 0);
+    this.reverb.wet.gain.setTargetAtTime(this.wetLevel, this.ctx.currentTime, 0.1);
+    if (this.reverbRoute) this.reverb.send.gain.setTargetAtTime(this.wetLevel, this.ctx.currentTime, 0.1);
   }
 
   // Quality tier: 'HRTF' (true 3D, a convolution per star on the audio thread) or 'equalpower' (left/right,
-  // ~8× cheaper). Applies to stars already sounding as well as new ones; switching is click-free enough for a
-  // settings change.
+  // ~8× cheaper). New stars are born with it; stars already in the field MIGRATE on the tick, one at a time
+  // (_migratePanning) — re-modelling every live panner in one render quantum was part of the 11-27 overload,
+  // and a panner swapped under a ringing note jumps.
   setPanningModel(model) {
-    this.panningModel = model === 'equalpower' ? 'equalpower' : 'HRTF';
-    for (const star of this.stars.values()) star.panner.panningModel = this.panningModel;
+    const next = model === 'equalpower' ? 'equalpower' : 'HRTF';
+    if (next !== this.panningModel) this.panningWaitSince = null;
+    this.panningModel = next;
     return this.panningModel;
+  }
+
+  // A star is quiet when no voice of any of its decks is alive (scheduled-ahead voices count as alive).
+  _starQuiet(star) {
+    if (star.currentDeck?.handles.size) return false;
+    for (const deck of star.retiringDecks) if (deck.handles.size) return false;
+    return true;
+  }
+
+  // At most one star per PANNING_MIGRATE_GAP: the first quiet one; if none has gone quiet for
+  // PANNING_MIGRATE_WAIT, the first one still out of step anyway (a dense star may never be fully silent).
+  _migratePanning(now) {
+    if (now < this.panningMigrateAt) return;
+    let fallback = null;
+    for (const star of this.stars.values()) {
+      if (star.panner.panningModel === this.panningModel) continue;
+      if (this._starQuiet(star)) { this._remodel(star, now); return; }
+      fallback ??= star;
+    }
+    if (!fallback) { this.panningWaitSince = null; return; }
+    if (this.panningWaitSince === null) this.panningWaitSince = now;
+    if (now - this.panningWaitSince >= PANNING_MIGRATE_WAIT) this._remodel(fallback, now);
+  }
+
+  _remodel(star, now) {
+    star.panner.panningModel = this.panningModel;
+    this.panningMigrateAt = now + PANNING_MIGRATE_GAP;
+    this.panningWaitSince = null;
+  }
+
+  panningPending() {
+    let n = 0;
+    for (const star of this.stars.values()) if (star.panner.panningModel !== this.panningModel) n++;
+    return n;
   }
 
   setListenerPose(forward, up) {
@@ -602,6 +707,8 @@ export class SpatialGridRowPlayer {
 
   tick(now, horizon, transportStart, ticksPerSecond) {
     const canSchedule = this.enabled && ticksPerSecond > 0;
+    this._unwireIdleRooms(now);   // tier changes: an old room past its tail
+    this._migratePanning(now);    // tier changes: one star's panning model at a time
     // Iterate the star Map directly — no per-tick [...this.stars] clone. Deleting the CURRENT key during
     // Map iteration is well-defined and safe (the iterator won't revisit it), and it's the only entry we
     // ever delete here. retiringDecks is compacted IN PLACE rather than rebuilt into a fresh array, so a
@@ -870,6 +977,8 @@ export class SpatialGridRowPlayer {
       budget: this.voiceBudget,
       parked: this.parked,
       reverb: this.reverbRoute ? 'shared' : 'own',
+      roomsWired: { ...this.roomWired },          // both true = a room swap is still ringing out its old tail
+      panning: this.panningModel, panningPending: this.panningPending(),
       ...this.stats,
       stars: [...this.stars.values()].filter(star => star.active).map(star => {
         const program = star.currentDeck?.program || star.pending?.program;

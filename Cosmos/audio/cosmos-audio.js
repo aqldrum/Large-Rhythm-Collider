@@ -12,7 +12,7 @@ import { CHORDS, START_CHORD_ID, chooseNextChord, candidateCosts, pushTabu, chor
 import { normalizeRootLadder, resetPhraseTracker, observePhraseBoundary, pushRecentRoot,
   classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary } from './sky-modulation.js';
 import { AUDIO_MODES, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
-import { SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
+import { ROOM_FADE_TC, ROOM_UNWIRE_MARGIN, SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
   DEFAULT_HARMONY_SOURCE, DEFAULT_HARMONY_TOLERANCE_CENTS, DEFAULT_SCALE_POLICY,
   HARMONY_SOURCES, SCALE_POLICIES, bedTargetsForPolicy, harmonyPolicyDefinitionKey,
@@ -334,6 +334,9 @@ let bedLiveOscCount = 0;          // REAL oscillators still rendering (freed in 
 // rotation could kill the audio while every existing meter read zero.
 const bedCounters = { created: 0, released: 0, refused: 0 };
 let sharedConv = null, bedSendMix = null, rowSendMix = null;   // shared room + its two mix-scaled sends (built lazily)
+let sharedWet = null, sharedIn = null, splitIn = null;          // shared room's SPACE level + input fade; split room's input fade
+let roomWired = { split: false, shared: false };                // which rooms currently have edges (a swap rings both out)
+let roomUnwireAt = { split: Infinity, shared: Infinity };       // audio-clock time an idle room is unwired (past its tail)
 let reverbMode = 'split', appliedReverbMode = 'split';         // quality-tier owned (setReverbMode)
 let parkMutedEngine = false;                                    // quality-tier owned (setParkMutedEngine)
 let rowActiveStarLimit = null;                                  // quality-tier owned (setRowActiveStars); null = player default
@@ -468,12 +471,14 @@ export function initAudio() {
   bedBus = audioCtx.createGain(); bedBus.gain.value = 1; bedBus.connect(bedGain);
   reverbConv = audioCtx.createConvolver(); reverbConv.buffer = makeImpulse(audioCtx);
   reverbWet = audioCtx.createGain(); reverbWet.gain.value = REVERB_WET;
-  bedBus.connect(reverbConv); reverbConv.connect(reverbWet); reverbWet.connect(bedGain);
+  splitIn = audioCtx.createGain(); splitIn.gain.value = 1;   // the room's input fade (tier swaps crossfade, see applyReverbMode)
+  bedBus.connect(splitIn); splitIn.connect(reverbConv); reverbConv.connect(reverbWet); reverbWet.connect(bedGain);
   // Lead into the main reverb: tap post audition-gate (so it follows audition on/off and the distance
   // gain), send into the shared convolver. Its wet returns via reverbWet -> bedGain like the bed's — one
   // shared room — while the dry lead stays mix-independent on auditionGain.
   leadReverbSend = audioCtx.createGain(); leadReverbSend.gain.value = 0.6;   // x REVERB_WET(0.3) ~= 0.18 wet
-  auditionGain.connect(leadReverbSend); leadReverbSend.connect(reverbConv);
+  auditionGain.connect(leadReverbSend); leadReverbSend.connect(splitIn);
+  roomWired = { split: true, shared: false }; roomUnwireAt = { split: Infinity, shared: Infinity };
   // One shared detune bus in CENTS, summed into EVERY oscillator's `detune` param. The main LRC page
   // retunes each sounding oscillator's frequency directly, which works there because its voices are held.
   // Cosmos cannot: row voices are a 140ms gate and are constantly reborn, so a per-voice retune would
@@ -501,7 +506,7 @@ export function initAudio() {
   gridRowPlayer.setPanningModel(rowPanningModel);
   if (rowActiveStarLimit !== null) gridRowPlayer.setActiveStarLimit(rowActiveStarLimit);
   mix = 0; auditionListening = true; auditionPinned = false;
-  appliedReverbMode = 'split'; applyReverbMode();   // the graph above is the split wiring; switch if the tier says so
+  appliedReverbMode = 'split'; applyReverbMode({ immediate: true });   // the graph above is the split wiring; switch if the tier says so
   applyParking();
   skyChordId = START_CHORD_ID; skyTabu = pushTabu([], skyChordId, TABU_K); skyStep = -1; lastSyncedChordId = null;
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
@@ -588,62 +593,100 @@ export function setRowActiveStars(n) {
 }
 
 // Quality tier reverb: 'split' (two long rooms) or 'shared' (one short room). Remembered before audio exists,
-// rewired live on a tier change — a settings-change click at worst, like the panning switch.
-//   split : bedBus ─▶ reverbConv ─▶ reverbWet ─▶ bedGain        lead ─▶ reverbConv        rows: their own room
-//   shared: bedBus ─▶ bedSendMix ─▶ reverbWet ─▶ sharedConv ─▶ flightGain                 lead ─▶ bedSendMix
-//           rows' wet ─▶ rowSendMix ─▶ sharedConv
-// The idle convolver is unwired on both sides, so the browser stops running it.
+// switched live on a tier change as a CROSSFADE (2026-11-27): the new room is wired and its input fades in, the
+// old room's input fades out, and the old room keeps ringing its tail into the mix until it is unwired by the
+// scheduler tick once that tail is over. No tail is cut and nothing jumps; the cost is both rooms running for one
+// tail length (≤ 5 s).
+//   split : bedBus ─▶ splitIn ─▶ reverbConv ─▶ reverbWet ─▶ bedGain        lead ─▶ splitIn        rows: their own room
+//   shared: bedBus ─▶ bedSendMix ─▶ sharedWet ─▶ sharedIn ─▶ sharedConv ─▶ flightGain        lead ─▶ bedSendMix
+//           rows' send ─▶ rowSendMix ─▶ sharedIn
+// An idle room is unwired on both sides, so the browser stops running it.
 export function setReverbMode(mode) {
   reverbMode = mode === 'shared' ? 'shared' : 'split';
   applyReverbMode();
   return reverbMode;
 }
 
-function applyReverbMode() {
-  if (!audioCtx || !reverbConv || !bedBus || !reverbWet || !leadReverbSend || !flightGain) return;
+function fadeRoomInput(node, level, now, immediate) {
+  const g = node.gain;
+  g.cancelScheduledValues(now);
+  if (immediate) { g.setValueAtTime(level, now); return; }
+  g.setValueAtTime(g.value, now);
+  g.setTargetAtTime(level, now, ROOM_FADE_TC);
+}
+
+function wireSplitRoom(now) {
+  if (roomWired.split) return;
+  splitIn.gain.cancelScheduledValues(now); splitIn.gain.setValueAtTime(0, now);
+  bedBus.connect(splitIn); leadReverbSend.connect(splitIn);
+  splitIn.connect(reverbConv); reverbConv.connect(reverbWet); reverbWet.connect(bedGain);
+  roomWired.split = true;
+}
+function unwireSplitRoom() {
+  try { bedBus.disconnect(splitIn); } catch {}
+  try { leadReverbSend.disconnect(splitIn); } catch {}
+  for (const node of [splitIn, reverbConv, reverbWet]) { try { node.disconnect(); } catch {} }
+  roomWired.split = false; roomUnwireAt.split = Infinity;
+}
+function wireSharedRoom(now) {
+  if (!sharedConv) {
+    sharedConv = audioCtx.createConvolver();
+    sharedConv.buffer = makeRowImpulse(audioCtx, SHARED_REVERB_SECONDS, SHARED_REVERB_DECAY, SHARED_REVERB_DAMPING);
+    bedSendMix = audioCtx.createGain();
+    rowSendMix = audioCtx.createGain();
+    sharedWet = audioCtx.createGain();
+    sharedIn = audioCtx.createGain();
+  }
+  bedSendMix.gain.cancelScheduledValues(now); bedSendMix.gain.setValueAtTime(Math.cos(mix * Math.PI / 2), now);
+  rowSendMix.gain.cancelScheduledValues(now); rowSendMix.gain.setValueAtTime(Math.sin(mix * Math.PI / 2), now);
+  sharedWet.gain.cancelScheduledValues(now); sharedWet.gain.setValueAtTime(currentSpace().ambientWet, now);
+  if (roomWired.shared) return;
+  sharedIn.gain.cancelScheduledValues(now); sharedIn.gain.setValueAtTime(0, now);
+  bedBus.connect(bedSendMix); leadReverbSend.connect(bedSendMix);
+  bedSendMix.connect(sharedWet); sharedWet.connect(sharedIn); rowSendMix.connect(sharedIn);
+  sharedIn.connect(sharedConv); sharedConv.connect(flightGain);
+  roomWired.shared = true;
+}
+function unwireSharedRoom() {
+  try { bedBus.disconnect(bedSendMix); } catch {}
+  try { leadReverbSend.disconnect(bedSendMix); } catch {}
+  for (const node of [bedSendMix, sharedWet, rowSendMix, sharedIn, sharedConv]) { try { node?.disconnect(); } catch {} }
+  roomWired.shared = false; roomUnwireAt.shared = Infinity;
+}
+// Scheduler tick: unwire whichever room is idle and past its tail — never the live one, however a flip-flop timed it.
+function unwireIdleRooms(now) {
+  if (roomWired.split && appliedReverbMode !== 'split' && now >= roomUnwireAt.split) unwireSplitRoom();
+  if (roomWired.shared && appliedReverbMode !== 'shared' && now >= roomUnwireAt.shared) unwireSharedRoom();
+}
+
+function applyReverbMode({ immediate = false } = {}) {
+  if (!audioCtx || !reverbConv || !bedBus || !reverbWet || !splitIn || !leadReverbSend || !flightGain) return;
   if (reverbMode === appliedReverbMode) return;
   const now = audioCtx.currentTime;
   if (reverbMode === 'shared') {
-    if (!sharedConv) {
-      sharedConv = audioCtx.createConvolver();
-      sharedConv.buffer = makeRowImpulse(audioCtx, SHARED_REVERB_SECONDS, SHARED_REVERB_DECAY, SHARED_REVERB_DAMPING);
-      bedSendMix = audioCtx.createGain();
-      rowSendMix = audioCtx.createGain();
-    }
-    bedSendMix.gain.setValueAtTime(Math.cos(mix * Math.PI / 2), now);
-    rowSendMix.gain.setValueAtTime(Math.sin(mix * Math.PI / 2), now);
-    try { bedBus.disconnect(reverbConv); } catch {}
-    try { leadReverbSend.disconnect(reverbConv); } catch {}
-    try { reverbConv.disconnect(); } catch {}
-    try { reverbWet.disconnect(); } catch {}
-    bedBus.connect(bedSendMix);
-    leadReverbSend.connect(bedSendMix);
-    bedSendMix.connect(reverbWet);
-    reverbWet.connect(sharedConv);
-    rowSendMix.connect(sharedConv);
-    sharedConv.connect(flightGain);
-    gridRowPlayer?.setReverbRoute(rowSendMix);
+    wireSharedRoom(now);
+    fadeRoomInput(sharedIn, 1, now, immediate);
+    fadeRoomInput(splitIn, 0, now, immediate);
+    roomUnwireAt = { split: now + REVERB_SECONDS + ROOM_UNWIRE_MARGIN, shared: Infinity };
+    gridRowPlayer?.setReverbRoute(rowSendMix, { immediate });
   } else {
-    try { bedBus.disconnect(bedSendMix); } catch {}
-    try { leadReverbSend.disconnect(bedSendMix); } catch {}
-    try { bedSendMix?.disconnect(); } catch {}
-    try { reverbWet.disconnect(); } catch {}
-    try { rowSendMix?.disconnect(); } catch {}
-    try { sharedConv?.disconnect(); } catch {}
-    bedBus.connect(reverbConv);
-    leadReverbSend.connect(reverbConv);
-    reverbConv.connect(reverbWet);
-    reverbWet.connect(bedGain);
-    gridRowPlayer?.setReverbRoute(null);
+    wireSplitRoom(now);
+    fadeRoomInput(splitIn, 1, now, immediate);
+    if (roomWired.shared) fadeRoomInput(sharedIn, 0, now, immediate);
+    roomUnwireAt = { split: Infinity, shared: roomWired.shared ? now + SHARED_REVERB_SECONDS + ROOM_UNWIRE_MARGIN : Infinity };
+    gridRowPlayer?.setReverbRoute(null, { immediate });
   }
   appliedReverbMode = reverbMode;
+  if (immediate) unwireIdleRooms(Infinity);
 }
 
 export function audioDietState() {
   return {
-    reverb: appliedReverbMode, parkMutedEngine, mix,
+    reverb: appliedReverbMode, roomsWired: { ...roomWired }, parkMutedEngine, mix,
     bedParked: bedParked(), rowsParked: rowsParked(),
     rowActiveStars: rowActiveStarLimit, rowBudget: gridRowPlayer?.voiceBudget ?? null,
+    rowRoomsWired: gridRowPlayer ? { ...gridRowPlayer.roomWired } : null,
+    rowPanning: rowPanningModel, panningPending: gridRowPlayer?.panningPending() ?? 0,
   };
 }
 
@@ -982,6 +1025,7 @@ export function setSpace(x) {
   const rowWet = 2 * SPACE_ROW_WET_AT_HALF * lastSpace;           // 0.5 → 0.35 (today's row send)
   if (audioCtx) {
     reverbWet?.gain.setTargetAtTime(ambientWet, audioCtx.currentTime, 0.1);
+    sharedWet?.gain.setTargetAtTime(ambientWet, audioCtx.currentTime, 0.1);
     gridRowPlayer?.setReverbWet(rowWet);
   }
   return { space: lastSpace, ambientWet, rowWet };
@@ -1989,6 +2033,8 @@ export function stopAudio() {
   flightGain = null; compositionGain = null; flightHold = null;   // COMPOSE MODE (E1)
   bedBus = null; reverbConv = null; reverbWet = null; leadFilter = null; leadReverbSend = null;
   sharedConv = null; bedSendMix = null; rowSendMix = null; appliedReverbMode = 'split';   // AUDIO DIET (mode itself is the tier's, kept)
+  sharedWet = null; sharedIn = null; splitIn = null;
+  roomWired = { split: false, shared: false }; roomUnwireAt = { split: Infinity, shared: Infinity };
   mix = 0; auditionListening = true; auditionPinned = false;
 
   const teardown = () => {
@@ -2071,6 +2117,7 @@ function schedulerTick() {
   if (lastSchedulerTickAt !== null) audioTelemetry.tick(wall - lastSchedulerTickAt);
   lastSchedulerTickAt = wall;
   const now = audioCtx.currentTime;
+  unwireIdleRooms(now);   // quality-tier room swap: the old room, once its tail has rung out
   // COMPOSE MODE (E1): while a composition holds the transport, the pulse is ITS (the Composer player's tick) and
   // no flight phase runs — no chord walk, bed, re-swell, row or lead booking, so nothing lights without sound.
   if (flightHold) { guardPhase('composition', () => flightHold.onTick?.(now)); return; }
