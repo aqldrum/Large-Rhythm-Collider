@@ -10,11 +10,12 @@
 //   layers     [a, b, c, d] in the order given, as the LRC names them: layer A is layers[0] (Overworld sorts them
 //              ascending first). A 0 or a missing entry is an absent layer, as in LRCModule.generateCompositeRhythm.
 //   tick       Float64Array, exact while the grid is a safe integer (2^53), not Uint32 under a 2^25 cap.
-//   tone       the EXACT fraction longest gap / gap, folded into [1/1, 2/1) and reduced. The kernel (and the live
-//              site, LRCModule.decimalToFraction) spells a ratio as its best fraction with a denominator ≤ 1000, which
-//              is exact for small rhythms but rounds, and can merge two different tones, once a gap's reduced
-//              denominator passes 1000. The Composer keys tones by the exact fraction and keeps the site's spelling
-//              beside it as `toneLabels`, so the lab and the main page name a tone the same way.
+//   tone       the EXACT fraction longest gap / gap, folded into [1/1, 2/1) and reduced. The Overworld kernel (and the
+//              live site until SCALING_ORDER, 2026-11-27) spells a ratio as its best fraction with a denominator ≤ 1000,
+//              which is exact for small rhythms but rounds, and can merge two different tones, once a gap's reduced
+//              denominator passes 1000. The Composer keys tones by the exact fraction and keeps the kernel's spelling
+//              beside it as `toneLabels`, so the lab and the Overworld name a tone the same way. The main page now
+//              spells exactly too (LRCModule.exactFoldedFraction), so it agrees with `tones`, not `toneLabels`.
 //   octave     the tone's own register, as in chunk-super-row: longest / gap = fraction × 2^octave.
 //   owners     bit b set when layer b (A = bit 0) strikes there; `strikes` is how many layers that is.
 //   gate       by onset count (DESIGN_NOTES "Sprint defaults" 5, set from the cost probe): a row over it is not built.
@@ -85,7 +86,7 @@ export function fractionCents(fraction) {
 }
 
 /**
- * The live site's spelling of a ratio (LRCModule.decimalToFraction and settle-location's kernel, line for line): the
+ * The kernel's spelling of a ratio (settle-location's kernel, and LRCModule.decimalToFraction, line for line): the
  * first fraction with a denominator ≤ 1000 within 1e-6 of it, else the nearest. It can read "2/1" for a ratio just
  * under the octave. With the exact fraction in hand and its denominator ≤ 1000 that is the fraction itself: two
  * fractions with denominators ≤ 1000 differ by at least 1/999000 > 1e-6, so the loop can stop nowhere sooner.

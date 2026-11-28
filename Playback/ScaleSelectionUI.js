@@ -174,7 +174,29 @@ class ScaleSelectionUI {
 
     isNoteMutedBySelection(globalSpacesIndex) {
         if (this.playback.selectedNotes.size === 0) return false;
-        
+
+        // SCALING ORDER step 2/4: which fraction owns each spaces index, built once per mapping, instead of walking
+        // every fraction's index list per note (O(N) per call — 6 s per tone-row build at 48k onsets, and on every
+        // scheduled note). The first fraction listing an index wins, as in the walk below.
+        const mapping = this.playback.noteToSpacesMapping;
+        if (this._ownerFor !== mapping) {
+            this._ownerFor = mapping;
+            this._ownerByIndex = new Map();
+            for (const [fraction, spacesIndices] of mapping.entries()) {
+                for (let i = 0; i < spacesIndices.length; i++) {
+                    if (!this._ownerByIndex.has(spacesIndices[i])) this._ownerByIndex.set(spacesIndices[i], fraction);
+                }
+            }
+        }
+        if (this._ownerByIndex.has(globalSpacesIndex)) {
+            return !this.playback.selectedNotes.has(this._ownerByIndex.get(globalSpacesIndex));
+        }
+        return false;
+    }
+
+    isNoteMutedBySelectionScan(globalSpacesIndex) {
+        if (this.playback.selectedNotes.size === 0) return false;
+
         for (const [fraction, spacesIndices] of this.playback.noteToSpacesMapping.entries()) {
             if (spacesIndices.includes(globalSpacesIndex)) {
                 return !this.playback.selectedNotes.has(fraction);

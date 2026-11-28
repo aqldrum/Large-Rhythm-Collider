@@ -246,7 +246,7 @@ class LRCHinges {
         }
         
         // Calculate force scaling factor (similar to segment scaling)
-        const maxSpace = Math.max(...this.spacesPlot);
+        const maxSpace = (list => { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; })(this.spacesPlot); // loop, not a spread (step 2)
         if (maxSpace <= 0) {
             this.nodeForces = [];
             return;
@@ -333,7 +333,7 @@ class LRCHinges {
         this.centerY = height / 2;
         
         // Scale segment lengths to fit nicely 
-        const maxSpace = Math.max(...this.spacesPlot);
+        const maxSpace = (list => { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; })(this.spacesPlot); // loop, not a spread (step 2)
         const scaleFactor = this.maxSegmentLength / maxSpace;
         
         // Create first node at center - KEEP PINNED during connection animation

@@ -883,7 +883,7 @@ class LRCExport {
         // Sort the entire spaces plot in descending order
         const sortedSpacesPlot = entireSpacesPlot.sort((a, b) => b - a);
 
-        const fundamental = Math.max(...sortedSpacesPlot);
+        const fundamental = (list => { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; })(sortedSpacesPlot); // loop, not a spread (step 2)
         const halfFundamental = fundamental / 2;
 
         // Create the compressed list and map original values to their compressed counterparts

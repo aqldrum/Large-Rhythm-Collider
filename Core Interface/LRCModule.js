@@ -33,8 +33,53 @@ class LRCModule {
         return a;
     }
 
+    // SCALING ORDER step 1 (2026-11-27): divide before multiplying. (a*b)/gcd went inexact as soon as a*b passed
+    // 2^53, even when the lcm itself fit; a/gcd*b is exact whenever the lcm fits, and the same value otherwise.
     lcm(a, b) {
-        return (a * b) / this.gcd(a, b);
+        return (a / this.gcd(a, b)) * b;
+    }
+
+    static gcdBig(a, b) {
+        while (b) { const t = a % b; a = b; b = t; }
+        return a;
+    }
+
+    // The exact grid as a BigInt, for any size (calculateTotalLCM's Number is exact only up to 2^53).
+    calculateTotalLCMExact(...layers) {
+        const present = layers.filter(v => Number.isFinite(v) && v > 0);
+        if (present.length === 0) return 0n;
+        return present.reduce((grid, v) => {
+            const b = BigInt(Math.round(v));
+            return (grid / LRCModule.gcdBig(grid, b)) * b;
+        }, 1n);
+    }
+
+    // SCALING ORDER step 5: the onset count without enumerating anything. Onsets of a layer of value v are the
+    // multiples of grid/v, a subgroup of order v of the cyclic grid; two layers share gcd(v, w) of them. So the
+    // union is inclusion–exclusion over gcds of the distinct layer values.
+    static countOnsets(layers) {
+        const vals = [...new Set(layers.filter(v => Number.isFinite(v) && v > 0).map(v => Math.round(v)))];
+        const g = (a, b) => { while (b) { const t = a % b; a = b; b = t; } return a; };
+        let total = 0;
+        const n = vals.length;
+        for (let mask = 1; mask < (1 << n); mask++) {
+            let gg = 0, bits = 0;
+            for (let i = 0; i < n; i++) if (mask & (1 << i)) { gg = g(gg, vals[i]); bits++; }
+            total += (bits % 2 === 1 ? 1 : -1) * gg;
+        }
+        return total;
+    }
+
+    // The exact reduced fraction of fundamental/space folded into [1, 2), from integers (no search). Both must be
+    // safe integers; the denominator divides space·2^k ≤ fundamental, so nothing here leaves 2^53.
+    static exactFoldedFraction(fundamental, space) {
+        let n = fundamental, d = space;
+        let a = n, b = d;
+        while (b) { const t = a % b; a = b; b = t; }
+        n /= a; d /= a;
+        while (n >= 2 * d) { if (n % 2 === 0) n /= 2; else d *= 2; }
+        while (n < d) { if (d % 2 === 0) d /= 2; else n *= 2; }
+        return `${n}/${d}`;
     }
 
     // COMPOSITION LENS (sprint 2): the grid of the layers given, ignoring missing ones. Callers pass only the active
@@ -44,17 +89,103 @@ class LRCModule {
     calculateTotalLCM(...layers) {
         const present = layers.filter(v => Number.isFinite(v) && v > 0);
         if (present.length === 0) return 0;
-        return present.reduce((grid, v) => this.lcm(grid, v), 1);
+        const grid = present.reduce((grid, v) => this.lcm(grid, v), 1);
+        // Past 2^53 the Number can't be exact: give the correctly rounded value of the exact grid, so every caller
+        // that recomputes it gets the same Number (step 1).
+        if (grid > Number.MAX_SAFE_INTEGER && present.every(Number.isSafeInteger)) {
+            return Number(this.calculateTotalLCMExact(...present));
+        }
+        return grid;
     }
 
     // ====================================
     // ENHANCED RHYTHM GENERATION WITH LAYER TRACKING
     // ====================================
 
+    // SCALING ORDER step 1: a k-way merge on the exact onset fractions i/v instead of a Map of float positions and a
+    // sort. Comparing i/v with j/w is i·w vs j·v (both < v·w, exact while layers stay under ~9.4e7), so coincident
+    // onsets are found exactly at any grid. Positions are exact whenever the grid is (≤ 2^53) — then rhythm and
+    // layerMap are exactly what the Map version gave — and the correctly rounded BigInt value past it. The spaces
+    // are computed alongside, exactly while the fundamental (= grid / fastest layer, the largest space) is under
+    // 2^53, and kept for generateSpacesPlot.
     generateCompositeRhythm(layers) {
         const filteredLayers = layers.filter(layer => layer > 0);
         if (filteredLayers.length === 0) return { rhythm: [], layerMap: [] };
-        
+        if (!filteredLayers.every(v => Number.isSafeInteger(v) && v <= LRCModule.MERGE_LAYER_LIMIT)) {
+            return this.generateCompositeRhythmLegacy(layers);
+        }
+
+        const layerNames = ['A', 'B', 'C', 'D'];
+        const vals = [], letters = [];
+        layers.forEach((layer, layerIndex) => {
+            if (layer > 0) { vals.push(layer); letters.push(layerNames[layerIndex]); }
+        });
+        const m = vals.length;
+        const gridBig = this.calculateTotalLCMExact(...vals);
+        const gridSafe = gridBig <= BigInt(Number.MAX_SAFE_INTEGER);
+        const gridN = Number(gridBig);
+        const stepN = vals.map(v => gridN / v);                     // exact when the grid is
+        const stepBig = gridSafe ? null : vals.map(v => gridBig / BigInt(v));
+        // grid / lcm(v, w) for each pair, as Numbers: exact whenever the pair is ever adjacent (that space is
+        // that factor times a positive integer, and no space exceeds the fundamental).
+        const pairFactor = new Map();
+        const factorFor = (v, w) => {
+            const key = v < w ? v * 1e8 + w : w * 1e8 + v;
+            let f = pairFactor.get(key);
+            if (f === undefined) {
+                const l = (v / this.gcd(v, w)) * w;
+                f = { l, g: Number(gridBig / BigInt(l)) };
+                pairFactor.set(key, f);
+            }
+            return f;
+        };
+
+        const rhythm = [], layerMap = [], spaces = [];
+        const k = new Array(m).fill(0);
+        const equal = new Array(m);
+        let count = 0, prevB = -1, prevK = 0, prevPos = 0;
+
+        for (;;) {
+            let b = -1;
+            for (let j = 0; j < m; j++) {
+                if (k[j] >= vals[j]) continue;
+                if (b < 0 || k[j] * vals[b] < k[b] * vals[j]) b = j;
+            }
+            if (b < 0) break;
+            const kb = k[b], vb = vals[b];
+            const here = [];
+            let ne = 0;
+            for (let j = 0; j < m; j++) {
+                if (k[j] < vals[j] && k[j] * vb === kb * vals[j]) { here.push(letters[j]); equal[ne++] = j; }
+            }
+            for (let e = 0; e < ne; e++) k[equal[e]]++;
+
+            const pos = gridSafe ? kb * stepN[b] : Number(BigInt(kb) * stepBig[b]);
+            if (count > 0) {
+                if (gridSafe) {
+                    spaces.push(pos - prevPos);
+                } else {
+                    const vp = vals[prevB], f = factorFor(vp, vb);
+                    spaces.push(f.g * (kb * (f.l / vb) - prevK * (f.l / vp)));
+                }
+            }
+            rhythm.push(pos);
+            layerMap.push(here);
+            count++;
+            prevB = b; prevK = kb; prevPos = pos;
+        }
+        // the wraparound space, last onset back to the grid (the first onset is always 0)
+        spaces.push(gridSafe ? gridN - prevPos : Number(stepBig[prevB]) * (vals[prevB] - prevK));
+
+        this._lastComposite = { rhythm, spaces, gridN, gridBig, gridSafe };
+        return { rhythm, layerMap };
+    }
+
+    // The original Map-and-sort composite: still used for layers too large for the exact merge (> 9e7).
+    generateCompositeRhythmLegacy(layers) {
+        const filteredLayers = layers.filter(layer => layer > 0);
+        if (filteredLayers.length === 0) return { rhythm: [], layerMap: [] };
+
         const totalLCM = this.calculateTotalLCM(...filteredLayers);
         const compositeMap = new Map(); // Track ALL layers for each position
         const layerNames = ['A', 'B', 'C', 'D'];
@@ -90,10 +221,19 @@ class LRCModule {
 
     generateSpacesPlot(compositeRhythm, totalLCM, layerMap) {
         if (compositeRhythm.length === 0) return { spacesPlot: [], spacesLayerMap: [] };
-        
+
+        // Step 1: the merge already computed these spaces exactly (identical to the differences below whenever the
+        // grid is ≤ 2^53, and still exact past it while the fundamental fits).
+        const cached = this._lastComposite;
+        if (cached && cached.rhythm === compositeRhythm && cached.gridN === totalLCM) {
+            const spacesLayerMap = new Array(compositeRhythm.length);
+            for (let i = 0; i < compositeRhythm.length; i++) spacesLayerMap[i] = (layerMap && layerMap[i]) || ['Composite'];
+            return { spacesPlot: cached.spaces.slice(), spacesLayerMap };
+        }
+
         const spacesPlot = [];
         const spacesLayerMap = [];
-        
+
         // Calculate spaces between consecutive values
         for (let i = 0; i < compositeRhythm.length - 1; i++) {
             const currentValue = compositeRhythm[i];
@@ -126,10 +266,30 @@ class LRCModule {
 
     calculateSpacesPlotByLayer(spacesPlot, spacesLayerMap, layers = null) {
         const spacesPlotByLayer = [[], [], [], []]; // [A, B, C, D]
-        
+
         // Use provided layers or fallback to current (for standalone calculations)
         const rhythmsToUse = layers || this.currentRhythms;
-        
+
+        // Step 2: one pass instead of an indexOf per layer pulse (O(N²)). A layer's pulses, in order, are exactly
+        // the onsets whose layer list names it — when the layer map belongs to the current composite (always so
+        // from generateRhythm). Past 2^53 the indexOf below also silently dropped pulses whose float position
+        // didn't match; this keeps every one.
+        if (spacesLayerMap && spacesLayerMap.length === spacesPlot.length
+            && this._lastComposite && this._lastComposite.rhythm === this.currentCompositeRhythm
+            && this.currentCompositeRhythm.length === spacesPlot.length) {
+            const letterIndex = { A: 0, B: 1, C: 2, D: 3 };
+            const active = [0, 1, 2, 3].map(i => rhythmsToUse[i] > 0);
+            for (let i = 0; i < spacesPlot.length; i++) {
+                const owners = spacesLayerMap[i];
+                if (!owners) continue;
+                for (let o = 0; o < owners.length; o++) {
+                    const li = letterIndex[owners[o]];
+                    if (li !== undefined && active[li]) spacesPlotByLayer[li].push(spacesPlot[i]);
+                }
+            }
+            return spacesPlotByLayer;
+        }
+
         // For each active layer, find the space values at positions where that layer has attacks
         rhythmsToUse.forEach((layerValue, layerIndex) => {
             if (layerValue > 0) {
@@ -218,17 +378,31 @@ class LRCModule {
 
 
 
+        // Step 5: exact strings for the numbers that pass 2^53, and the onset count even when nothing was listed
+        const exactGrid = typeof this.currentGridExact === 'bigint' ? this.currentGridExact : null;
+        const fastest = activeLayers.length ? Math.max(...activeLayers) : 0;
+        const gridExact = exactGrid !== null ? exactGrid.toString() : String(this.currentGrid);
+        const fundamentalExact = (exactGrid !== null && fastest > 0) ? (exactGrid / BigInt(Math.round(fastest))).toString() : null;
+        const displayGroupingsExact = exactGrid !== null
+            ? layersForDisplay.map(layer => (exactGrid / BigInt(Math.round(layer))).toString())
+            : displayGroupings.map(String);
+
         return {
             layers: activeLayers,
             displayLayers: layersForDisplay,
             displayGroupings: displayGroupings,
+            displayGroupingsExact,
             grid: this.currentGrid,
+            gridExact,
+            fundamentalExact,
+            calculatorOnly: this.calculatorOnly ? this.calculatorOnly.reason : null,
+            onsetCount: this.calculatorOnly ? this.calculatorOnly.onsets : this.currentCompositeRhythm.length,
             fundamental: fundamental,
             range: range,
             pulseToGrouping: pulseToGrouping,
             avgDeviation: avgDeviation,
             density: density,
-            compositeLength: this.currentCompositeRhythm.length,
+            compositeLength: this.calculatorOnly ? this.calculatorOnly.onsets : this.currentCompositeRhythm.length,
             layerSum: layerSum,
             pitchCount: uniqueTones.size,
             spacesPlotByLayer: this.currentSpacesPlotByLayer,
@@ -252,7 +426,14 @@ class LRCModule {
         for (let i = 1; i < spacesPlot.length; i++) if (spacesPlot[i] > fundamental) fundamental = spacesPlot[i];
         const ratioMap = new Map();
         const spacesMapping = new Map(); // Maps fraction -> array of spaces plot indices
-        
+
+        // Step 1: exact fractions from the integers when the spaces are integers (always, from the merge), cached
+        // per distinct space. The old decimalToFraction searched denominators ≤ 1000 — exact whenever the
+        // fundamental is ≤ 1000 (the denominator divides space·2^k ≤ fundamental), approximate past it, and
+        // ~1000 steps per space (5.8 s at 48k onsets). Same strings wherever it was exact.
+        const exact = Number.isSafeInteger(fundamental);
+        const fractionBySpace = new Map();
+
         // Single pass through spaces plot - count frequency, sum grid occupation, AND track indices
         spacesPlot.forEach((space, index) => {
             if (space > 0) {
@@ -260,8 +441,14 @@ class LRCModule {
                 let ratio = fundamental / space;
                 while (ratio >= 2) ratio /= 2;
                 while (ratio < 1) ratio *= 2;
-                
-                const fraction = this.decimalToFraction(ratio);
+
+                let fraction = fractionBySpace.get(space);
+                if (fraction === undefined) {
+                    fraction = (exact && Number.isSafeInteger(space))
+                        ? LRCModule.exactFoldedFraction(fundamental, space)
+                        : this.decimalToFraction(ratio);
+                    fractionBySpace.set(space, fraction);
+                }
                 
                 // Track frequency count and grid occupation sum
                 if (ratioMap.has(fraction)) {
@@ -550,7 +737,31 @@ class LRCModule {
         
         // Calculate grid (LCM)
         this.currentGrid = this.calculateTotalLCM(...activeLayers);
-        
+        this.currentGridExact = this.calculateTotalLCMExact(...activeLayers);
+
+        // SCALING ORDER step 5: the calculator numbers come from the layers alone (no enumeration), so a rhythm too
+        // large to list costs nothing to refuse. Past the limits nothing is enumerated and every module gets an
+        // empty row; the HUD still shows the exact grid, fundamental, onset count and the rest.
+        const tier = this.calculatorTier(activeLayers);
+        this.calculatorOnly = tier.calculatorOnly ? tier : null;
+        if (this.calculatorOnly) {
+            console.warn('Calculator only (not enumerated):', tier.reason);
+            this.currentCompositeRhythm = [];
+            this.currentLayerMap = [];
+            this.currentSpacesPlot = [];
+            this.currentSpacesLayerMap = [];
+            this.currentSpacesPlotByLayer = [[], [], [], []];
+            this.currentRatios = [];
+            this.currentSpacesMapping = new Map();
+            this.ratioFrequencies = new Map();
+            this.currentRhythms = layers;
+            setTimeout(() => {
+                this.updateUI();
+                this.notifyModules();
+            }, 0);
+            return;
+        }
+
         // Generate composite rhythm with layer tracking
         const { rhythm, layerMap } = this.generateCompositeRhythm(layers);
         this.currentCompositeRhythm = rhythm;
@@ -588,6 +799,27 @@ class LRCModule {
             // Notify other modules (with complete data)
             this.notifyModules();
         }, 0);
+    }
+
+    // Step 5: the closed-form numbers for these layers, and whether the row may be enumerated. Enumeration needs
+    //   onsets ≤ ENUMERATION_ONSET_LIMIT (from inclusion–exclusion: N = Σa − Σgcd(a,b) + Σgcd(a,b,c) − …),
+    //   a fundamental (grid / fastest layer, the largest space) under 2^53, so every space is exact, and
+    //   layers under MERGE_LAYER_LIMIT, where the exact merge's cross-products stay exact.
+    calculatorTier(activeLayers) {
+        const layers = activeLayers.filter(v => Number.isFinite(v) && v > 0);
+        const onsets = LRCModule.countOnsets(layers);
+        const gridExact = this.calculateTotalLCMExact(...layers);
+        const fastest = layers.length ? Math.max(...layers) : 1;
+        const fundamentalExact = layers.length ? gridExact / BigInt(Math.round(fastest)) : 0n;
+        let reason = null;
+        if (onsets > LRCModule.ENUMERATION_ONSET_LIMIT) {
+            reason = `${onsets.toLocaleString('en-US')} onsets is past the ${LRCModule.ENUMERATION_ONSET_LIMIT.toLocaleString('en-US')}-onset limit`;
+        } else if (fundamentalExact > BigInt(Number.MAX_SAFE_INTEGER)) {
+            reason = `the fundamental (${fundamentalExact}) is past 2^53, where spaces stop being exact`;
+        } else if (layers.some(v => v > LRCModule.MERGE_LAYER_LIMIT)) {
+            reason = `a layer is past ${LRCModule.MERGE_LAYER_LIMIT.toLocaleString('en-US')}`;
+        }
+        return { calculatorOnly: reason !== null, reason, onsets, gridExact, fundamentalExact };
     }
 
     // ====================================
@@ -694,8 +926,9 @@ class LRCModule {
         const gridValueEl = document.getElementById('grid-value');
         const compositeLengthEl = document.getElementById('composite-length');
         
-        if (gridValueEl) gridValueEl.textContent = this.currentGrid;
-        if (compositeLengthEl) compositeLengthEl.textContent = this.currentCompositeRhythm.length;
+        const exactGrid = typeof this.currentGridExact === 'bigint' ? this.currentGridExact.toString() : this.currentGrid;
+        if (gridValueEl) gridValueEl.textContent = exactGrid;
+        if (compositeLengthEl) compositeLengthEl.textContent = this.calculatorOnly ? this.calculatorOnly.onsets : this.currentCompositeRhythm.length;
     }
 
     updateScaleTable() {
@@ -764,11 +997,25 @@ class LRCModule {
         this.renderScaleTableRows(sortedRatios);
     }
 
+    // The composite as text: the positions themselves while the grid is exact, else each onset's exact position
+    // rebuilt from its exact spaces in BigInt (past 2^53 the Number positions are only the nearest doubles).
+    compositeRhythmText() {
+        const rhythm = this.currentCompositeRhythm;
+        const cached = this._lastComposite;
+        if (!cached || cached.rhythm !== rhythm || cached.gridSafe) return rhythm.join(', ');
+        const out = new Array(rhythm.length);
+        let pos = 0n;
+        for (let i = 0; i < rhythm.length; i++) { out[i] = pos.toString(); pos += BigInt(cached.spaces[i]); }
+        return out.join(', ');
+    }
+
     updateCompositeDisplay() {
         const display = document.getElementById('composite-rhythm-display');
         if (display) {
-            if (this.currentCompositeRhythm && this.currentCompositeRhythm.length > 0) {
-                display.textContent = this.currentCompositeRhythm.join(', ');
+            if (this.calculatorOnly) {
+                display.textContent = `Not listed: ${this.calculatorOnly.reason}. Grid ${this.calculatorOnly.gridExact}, ${this.calculatorOnly.onsets.toLocaleString('en-US')} onsets.`;
+            } else if (this.currentCompositeRhythm && this.currentCompositeRhythm.length > 0) {
+                display.textContent = this.compositeRhythmText();
             } else {
                 display.textContent = 'Generate a rhythm to view composite rhythm data';
             }
@@ -778,7 +1025,9 @@ class LRCModule {
     updateSpacesDisplay() {
         const display = document.getElementById('spaces-plot-display');
         if (display) {
-            if (this.currentSpacesPlot && this.currentSpacesPlot.length > 0) {
+            if (this.calculatorOnly) {
+                display.textContent = `Not listed: ${this.calculatorOnly.reason}.`;
+            } else if (this.currentSpacesPlot && this.currentSpacesPlot.length > 0) {
                 display.textContent = this.currentSpacesPlot.join(', ');
             } else {
                 display.textContent = 'Generate a rhythm to view spaces plot data';
@@ -840,6 +1089,12 @@ class LRCModule {
         this.generateRhythm();
     }
 }
+
+// SCALING ORDER constants. The exact merge compares i·w with j·v (both < v·w), exact while layers stay under
+// √2^53 ≈ 9.49e7. Past ENUMERATION_ONSET_LIMIT onsets, or once the fundamental itself passes 2^53 (no exact
+// spaces), Generate gives the calculator numbers only (step 5; the limit is a default awaiting Avery's ruling).
+LRCModule.MERGE_LAYER_LIMIT = 9e7;
+LRCModule.ENUMERATION_ONSET_LIMIT = 1000000;
 
 // Initialize LRC Module when DOM is loaded
 let lrcModule;

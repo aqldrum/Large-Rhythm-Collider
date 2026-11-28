@@ -1279,15 +1279,19 @@ class LRCCentrifuge {
         if (this.spacesPlot.length === 0 || this.uniqueRatios.length === 0) return null;
         
         // Calculate ratio the same way as scale generation
-        const fundamental = Math.max(...this.spacesPlot);
+        // a loop, not a spread (overflows past ~120k onsets; SCALING ORDER step 2)
+        const fundamental = (list => { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; })(this.spacesPlot);
         let ratio = fundamental / spaceValue;
         
         // Octaviate the ratio (compress to single octave between 1/1 and 2/1)
         while (ratio >= 2) ratio /= 2;
         while (ratio < 1) ratio *= 2;
         
-        // Convert to fraction format
-        const fraction = this.decimalToFraction(ratio);
+        // Convert to fraction format: exact when the core is loaded (step 1), so it matches the scale's names
+        const fraction = (typeof LRCModule !== 'undefined' && LRCModule.exactFoldedFraction
+            && Number.isSafeInteger(fundamental) && Number.isSafeInteger(spaceValue) && spaceValue > 0 && spaceValue <= fundamental)
+            ? LRCModule.exactFoldedFraction(fundamental, spaceValue)
+            : this.decimalToFraction(ratio);
         
         // Find this ratio in our unique ratios list
         const matchingRatio = this.uniqueRatios.find(r => r === fraction);

@@ -597,9 +597,10 @@ class ToneRowPlayback {
             this.updateScaleDisplay();
             this.updateInterconsonanceFamilies();
             
-            console.log(`🗺️ Loaded spaces mapping for ${this.noteToSpacesMapping.size} unique ratios:`, 
-                Array.from(this.noteToSpacesMapping.entries()).map(([fraction, indices]) => 
-                    `${fraction}: [${indices.join(',')}]`).slice(0, 5));
+            // (the first five only: this used to join every index list of the row before slicing)
+            console.log(`🗺️ Loaded spaces mapping for ${this.noteToSpacesMapping.size} unique ratios:`,
+                Array.from(this.noteToSpacesMapping.entries()).slice(0, 5).map(([fraction, indices]) =>
+                    `${fraction}: [${indices.slice(0, 20).join(',')}${indices.length > 20 ? ',…' : ''}]`));
         }
         
         this.generateToneRowData();
@@ -644,12 +645,26 @@ class ToneRowPlayback {
     }
 
     generateToneRowData() {
-        if (!this.spacesPlot.length) return;
+        if (!this.spacesPlot.length) {
+            // an empty row (a calculator-only rhythm, SCALING ORDER step 5): no notes, not the last rhythm's
+            this.baseToneRowDataByLayer = [[], [], [], []];
+            this.toneRowDataByLayer = [[], [], [], []];
+            return;
+        }
         
         const maxFrequency = this.maxFrequencyHz;
         
-        // Use the global fundamental from the full spaces plot for all layers
-        const globalFundamental = Math.max(...this.spacesPlot);
+        // Use the global fundamental from the full spaces plot for all layers. A loop, not Math.max(...): the
+        // spread overflowed the stack past ~120k onsets and left the previous rhythm's notes (SCALING ORDER step 2).
+        let globalFundamental = this.spacesPlot[0];
+        for (let i = 1; i < this.spacesPlot.length; i++) if (this.spacesPlot[i] > globalFundamental) globalFundamental = this.spacesPlot[i];
+
+        // Step 2: the first index of each space value, once — what spacesPlot.indexOf(space) gave per note (O(N²)).
+        // (globalSpacesIndex keeps that first-occurrence meaning: equal spaces are the same ratio.)
+        const firstIndexOfSpace = new Map();
+        for (let i = 0; i < this.spacesPlot.length; i++) {
+            if (!firstIndexOfSpace.has(this.spacesPlot[i])) firstIndexOfSpace.set(this.spacesPlot[i], i);
+        }
         
         // Create a set of muted spaces plot indices based on note selection
         const mutedSpacesIndices = new Set();
@@ -677,7 +692,8 @@ class ToneRowPlayback {
                     const frequency = this.fundamentalFreq * ratio;
                     
                     // Find the corresponding global spaces plot index for this layer space
-                    const globalSpacesIndex = this.spacesPlot.indexOf(space);
+                    const found = firstIndexOfSpace.get(space);
+                    const globalSpacesIndex = found === undefined ? -1 : found;
                     
                     // Only check frequency limits for base muting (not user selection)
                     const isMutedByFrequency = frequency > maxFrequency;
@@ -1346,6 +1362,18 @@ class ToneRowPlayback {
     findFractionForRatio(ratioValue) {
         if (!Number.isFinite(ratioValue)) return null;
 
+        // Step 4: the same answer as the scan below, remembered per ratio value for this scale (it ran per note).
+        if (this._fractionCacheFor !== this.availableRatios) {
+            this._fractionCacheFor = this.availableRatios;
+            this._fractionCache = new Map();
+        }
+        if (this._fractionCache.has(ratioValue)) return this._fractionCache.get(ratioValue);
+        const found = this.findFractionForRatioUncached(ratioValue);
+        if (this._fractionCache.size < 200000) this._fractionCache.set(ratioValue, found);
+        return found;
+    }
+
+    findFractionForRatioUncached(ratioValue) {
         if (this.availableRatios && this.availableRatios.length > 0) {
             let bestMatch = null;
             let smallestDiff = Infinity;

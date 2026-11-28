@@ -259,11 +259,61 @@ class Scheduler {
         }
     }
 
+    // SCALING ORDER step 4: a layer's start ticks sorted once (cached per events array and cycle), so a window
+    // shorter than the cycle finds its events by binary search instead of visiting every event of the row every
+    // 30 ms. The events found are played in the old order (event index), at the same ticks.
+    sortedStartsFor(events, cycle) {
+        if (!this._sortedStarts) this._sortedStarts = new WeakMap();
+        let entry = this._sortedStarts.get(events);
+        if (entry && entry.cycle === cycle && entry.length === events.length) return entry;
+        const order = new Int32Array(events.length);
+        for (let i = 0; i < events.length; i++) order[i] = i;
+        let ok = true;
+        for (let i = 0; i < events.length; i++) {
+            const t = events[i].startTick;
+            if (!(Number.isFinite(t) && t >= 0 && t < cycle)) { ok = false; break; }
+        }
+        if (ok) order.sort((a, b) => (events[a].startTick - events[b].startTick) || (a - b));
+        const ticks = new Float64Array(events.length);
+        for (let i = 0; i < events.length; i++) ticks[i] = events[order[i]].startTick;
+        entry = { cycle, length: events.length, ok, order, ticks };
+        this._sortedStarts.set(events, entry);
+        return entry;
+    }
+
+    // the event indices with a start tick in [lo, hi), from the sorted ticks
+    collectStarts(entry, lo, hi, out) {
+        const { ticks, order } = entry;
+        let a = 0, b = ticks.length;
+        while (a < b) { const mid = (a + b) >> 1; if (ticks[mid] < lo) a = mid + 1; else b = mid; }
+        for (let i = a; i < ticks.length && ticks[i] < hi; i++) out.push(order[i]);
+    }
+
     scheduleWindow(startAbs, endAbs) {
         const cycle = this.playback.cycleTicks;
         ['a', 'b', 'c', 'd'].forEach((layer, layerIndex) => {
             const events = this.playback.layerEvents[layerIndex] || [];
             if (!events.length) return;
+
+            const entry = (endAbs - startAbs < cycle && startAbs >= 0 && cycle > 0) ? this.sortedStartsFor(events, cycle) : null;
+            if (entry && entry.ok) {
+                // a window shorter than the cycle holds each event at most once: its start ticks lie in
+                // [phase, phase + length) of this cycle, wrapping into the next
+                const phase = startAbs % cycle, cycleStart = startAbs - phase, length = endAbs - startAbs;
+                const found = [];
+                this.collectStarts(entry, phase, Math.min(cycle, phase + length), found);
+                const wrapped = found.length;
+                if (phase + length > cycle) this.collectStarts(entry, 0, phase + length - cycle, found);
+                const hits = found.map((index, i) => ({ index, occTick: events[index].startTick + cycleStart + (i >= wrapped ? cycle : 0) }));
+                hits.sort((x, y) => x.index - y.index);
+                for (const { index, occTick } of hits) {
+                    const evt = events[index];
+                    const startTime = this.absTickToTime(occTick);
+                    const durationSec = evt.durationTicks * this.playback.secondsPerTick;
+                    this.playback.playNoteAtTime(evt.noteData, durationSec, layerIndex, this.playback.layerStates[layer], startTime, occTick);
+                }
+                return;
+            }
 
             events.forEach((evt) => {
                 const base = evt.startTick;

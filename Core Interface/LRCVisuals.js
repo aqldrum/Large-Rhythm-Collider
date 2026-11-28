@@ -87,6 +87,8 @@ class LRCVisuals {
     }
 
     // Row-sized min/max as loops: Math.max(...spacesPlot) overflows the stack past ~124k onsets (2026-10-22).
+    // SCALING ORDER step 3: above this many dots the plots draw in batches (see queueDot)
+    static get BATCH_DOT_THRESHOLD() { return 2000; }
     static maxOf(list) { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; }
     static minOf(list) { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] < m) m = list[i]; return m; }
 
@@ -428,7 +430,8 @@ class LRCVisuals {
     // Clear visualization canvas but preserve current plot type selection
     clearVisualization() {
         console.log('🧹 Clearing visualization canvas');
-        
+        this.plotSnapshotKey = null;
+
         if (this.canvas) {
             const ctx = this.canvas.getContext('2d');
             if (ctx) {
@@ -464,7 +467,20 @@ class LRCVisuals {
 
     prepareLayerLightingSequences() {
         const layerNames = ['A', 'B', 'C', 'D'];
-        
+
+        // SCALING ORDER step 2: each layer's coordinates in one pass over the layer map (the k-th onset naming the
+        // layer is its k-th pulse), instead of a rescan from the start for every pulse (O(N²): 6.5 s at 48k onsets).
+        this.layerCoordinateIndices = [[], [], [], []];
+        for (let i = 0; i < this.layerMap.length; i++) {
+            const owners = this.layerMap[i] || [];
+            for (let o = 0; o < owners.length; o++) {
+                const li = layerNames.indexOf(owners[o]);
+                const list = li >= 0 ? this.layerCoordinateIndices[li] : null;
+                if (list && list[list.length - 1] !== i) list.push(i);
+            }
+        }
+        this.layerCoordinateIndicesFor = this.layerMap;
+
         this.layerLightingSequences = this.spacesPlotByLayer.map((layerSpaces, layerIndex) => {
             if (layerSpaces.length === 0 || this.rhythms[layerIndex] <= 1) {
                 console.log(`Layer ${layerNames[layerIndex]}: Inactive (rhythm: ${this.rhythms[layerIndex]})`);
@@ -505,6 +521,10 @@ class LRCVisuals {
 
     findCoordinateForLayerPulse(layerIndex, pulseIndex) {
         // Find which coordinate on the plot corresponds to this layer's pulse
+        const table = this.layerCoordinateIndices && this.layerCoordinateIndices[layerIndex];
+        if (table && this.layerCoordinateIndicesFor === this.layerMap) {
+            return pulseIndex < table.length ? table[pulseIndex] : -1;
+        }
         const layerName = ['A', 'B', 'C', 'D'][layerIndex];
         let layerPulseCount = 0;
         
@@ -688,14 +708,76 @@ class LRCVisuals {
             this.lastDrawnPlotType = this.currentPlotType;
         }
         
+        this.plotSnapshotKey = null;
         this.clearCanvas();
         this.dotPositions = [];
         this.allDotPositions = [];
+        this.filteredIndexByComposite = new Int32Array(this.spacesPlot.length).fill(-1);
+        this.filteredIndexFor = this.layerMap;
 
         if (this.currentPlotType === 'linear') {
             this.drawLinearPlot();
         } else if (this.currentPlotType === 'circular') {
             this.drawCircularPlot();
+        }
+
+        // SCALING ORDER step 3: while the lights run, keep a copy of this full draw, so each light frame is one blit
+        // of it plus the lit dots instead of every dot again (and 2N objects allocated) sixty times a second.
+        if (this.isAnimating) this.snapshotPlot();
+    }
+
+    snapshotPlot() {
+        this.plotSnapshotKey = null;
+        if (!this.canvas || !this.canvas.width || !this.canvas.height || typeof document === 'undefined') return;
+        try {
+            if (!this.plotSnapshot) this.plotSnapshot = document.createElement('canvas');
+            const snap = this.plotSnapshot;
+            if (snap.width !== this.canvas.width) snap.width = this.canvas.width;
+            if (snap.height !== this.canvas.height) snap.height = this.canvas.height;
+            const sctx = snap.getContext('2d');
+            sctx.setTransform(1, 0, 0, 1, 0, 0);
+            sctx.clearRect(0, 0, snap.width, snap.height);
+            sctx.drawImage(this.canvas, 0, 0);
+            this.plotSnapshotKey = `${this.currentPlotType}|${this.canvas.width}x${this.canvas.height}`;
+        } catch (error) {
+            this.plotSnapshotKey = null;
+        }
+    }
+
+    // → whether the last full draw was blitted back (false: the caller draws it again)
+    restorePlotSnapshot() {
+        if (!this.plotSnapshot || !this.ctx || !this.canvas) return false;
+        if (this.plotSnapshotKey !== `${this.currentPlotType}|${this.canvas.width}x${this.canvas.height}`) return false;
+        this.ctx.save();
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.drawImage(this.plotSnapshot, 0, 0);
+        this.ctx.restore();
+        return true;
+    }
+
+    // Step 3: above BATCH_DOT_THRESHOLD dots, the plot's dots are queued here and drawn one path per colour and size
+    // (not a path and a fill each), culled to the canvas and with dots landing on the same half pixel drawn once.
+    // At or below it every dot is drawn on its own, exactly as before.
+    queueDot(batches, x, y, size, color, width, height) {
+        if (x + size < 0 || y + size < 0 || x - size > width || y - size > height) return;
+        const key = `${color}|${size}`;
+        let batch = batches.get(key);
+        if (!batch) { batch = { color, size, xs: [], ys: [], seen: new Set() }; batches.set(key, batch); }
+        const cell = Math.round(x * 2) * 1048576 + Math.round(y * 2);
+        if (batch.seen.has(cell)) return;
+        batch.seen.add(cell);
+        batch.xs.push(x); batch.ys.push(y);
+    }
+
+    drawDotBatches(batches) {
+        for (const batch of batches.values()) {
+            this.ctx.fillStyle = batch.color;
+            this.ctx.beginPath();
+            for (let i = 0; i < batch.xs.length; i++) {
+                this.ctx.moveTo(batch.xs[i] + batch.size, batch.ys[i]);
+                this.ctx.arc(batch.xs[i], batch.ys[i], batch.size, 0, Math.PI * 2);
+            }
+            this.ctx.fill();
         }
     }
 
@@ -829,6 +911,7 @@ class LRCVisuals {
         const spacing = plotWidth / (this.spacesPlot.length - 1);
         
         // Draw dots - maintain all positions for timing, but make some transparent
+        const batches = this.spacesPlot.length > LRCVisuals.BATCH_DOT_THRESHOLD ? new Map() : null;
         this.spacesPlot.forEach((space, index) => {
             const contributingLayers = this.layerMap[index] || ['Composite'];
 
@@ -854,7 +937,8 @@ class LRCVisuals {
             const color = isHiddenByScale ? this.makeColorTransparent(baseColor) : baseColor;
             const actualSize = isHiddenByScale ? size * 0.3 : size; // Make smaller when hidden
             
-            this.drawDot(transformed.x, transformed.y, actualSize, color, false);
+            if (batches) this.queueDot(batches, transformed.x, transformed.y, actualSize, color, width, height);
+            else this.drawDot(transformed.x, transformed.y, actualSize, color, false);
             
             // Always add to dotPositions to maintain timing structure
             this.dotPositions.push({
@@ -867,8 +951,13 @@ class LRCVisuals {
                 defaultColor: baseColor,
                 hiddenByScale: isHiddenByScale
             });
+            if (this.filteredIndexByComposite && index < this.filteredIndexByComposite.length) {
+                this.filteredIndexByComposite[index] = this.dotPositions.length - 1;
+            }
         });
         
+        if (batches) this.drawDotBatches(batches);
+
         // Draw layer connectors if enabled
         if (this.layerConnectorsEnabled) {
             this.drawLayerConnectors(width, height, padding, plotWidth, plotHeight, maxValue, spacing);
@@ -921,6 +1010,8 @@ class LRCVisuals {
         this.ctx.stroke();
         
         // Draw dots - maintain all positions for timing, but make some transparent
+        const batches = this.spacesPlot.length > LRCVisuals.BATCH_DOT_THRESHOLD ? new Map() : null;
+        const { width: logicalWidth, height: logicalHeight } = this.getCanvasLogicalSize();
         this.spacesPlot.forEach((space, index) => {
             const contributingLayers = this.layerMap[index] || ['Composite'];
 
@@ -944,7 +1035,8 @@ class LRCVisuals {
             const color = isHiddenByScale ? this.makeColorTransparent(baseColor) : baseColor;
             const actualSize = isHiddenByScale ? size * 0.3 : size; // Make smaller when hidden
             
-            this.drawDot(x, y, actualSize, color, false);
+            if (batches) this.queueDot(batches, x, y, actualSize, color, Math.max(logicalWidth, this.canvas.width), Math.max(logicalHeight, this.canvas.height));
+            else this.drawDot(x, y, actualSize, color, false);
             
             // Always add to dotPositions to maintain timing structure
             this.dotPositions.push({
@@ -957,7 +1049,11 @@ class LRCVisuals {
                 defaultColor: baseColor,
                 hiddenByScale: isHiddenByScale
             });
+            if (this.filteredIndexByComposite && index < this.filteredIndexByComposite.length) {
+                this.filteredIndexByComposite[index] = this.dotPositions.length - 1;
+            }
         });
+        if (batches) this.drawDotBatches(batches);
     }
 
     drawDot(x, y, size, color, highlighted = false) {
@@ -1489,8 +1585,8 @@ class LRCVisuals {
         const elapsedInCycle = (currentTime - this.lastLightTime) % this.cycleDuration;
         this.currentCycleProgress = elapsedInCycle / this.cycleDuration; // 0 to 1
         
-        // Always redraw the basic plot (shows dots)
-        this.drawPlot();
+        // The basic plot (shows dots): the last full draw blitted back (step 3), or drawn again when there is none
+        if (!this.restorePlotSnapshot()) this.drawPlot();
         
         // Get all currently active layer pulses
         const activeLayerPulses = this.getActiveLayerPulses(elapsedInCycle);
@@ -1548,8 +1644,20 @@ class LRCVisuals {
         ['A', 'B', 'C', 'D'].forEach((layerName, layerIndex) => {
             if (this.showAllLayers || this.visibleLayers.has(layerName)) {
                 const layerSequence = this.layerLightingSequences[layerIndex];
-                
-                layerSequence.forEach(pulse => {
+                if (!layerSequence || layerSequence.length === 0) return;
+
+                // Step 2: pulses are uniform (start = p·duration), so only the pulse at floor(elapsed / duration)
+                // and its two neighbours can be active — test those three with the same condition as the old
+                // full scan, in the same order, instead of every pulse every frame.
+                const duration = layerSequence[0].duration;
+                let candidates = layerSequence;
+                if (duration > 0 && Number.isFinite(duration)) {
+                    const p = Math.floor(elapsedInCycle / duration);
+                    candidates = [];
+                    for (let q = p - 1; q <= p + 1; q++) if (q >= 0 && q < layerSequence.length) candidates.push(layerSequence[q]);
+                }
+
+                candidates.forEach(pulse => {
                     // Check if this pulse is currently active (sustained duration)
                     if (elapsedInCycle >= pulse.startTime && elapsedInCycle < pulse.endTime) {
                         // Map the pulse to the current filtered coordinate position
@@ -1576,6 +1684,13 @@ class LRCVisuals {
             return -1; // This pulse doesn't have a coordinate
         }
         
+        // Step 2: the last draw recorded each visible dot's place in dotPositions (the filtered view), so this is a
+        // lookup rather than a count over every coordinate before it.
+        const table = this.filteredIndexByComposite;
+        if (table && this.filteredIndexFor === this.layerMap && originalCompositeIndex < table.length) {
+            return table[originalCompositeIndex];
+        }
+
         // Count how many coordinates appear before this pulse's coordinate in the filtered view
         let filteredIndex = -1;
         let visibleCount = 0;

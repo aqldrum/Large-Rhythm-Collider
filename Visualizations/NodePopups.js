@@ -17,7 +17,8 @@ class NodePopups {
 
         // Get the space value and calculate fundamental
         const spaceValue = this.getLength(nodeIndex, spacesPlot);
-        const fundamental = spacesPlot && spacesPlot.length > 0 ? Math.max(...spacesPlot) : 0;
+        // a loop, not Math.max(...spacesPlot): the spread overflows past ~120k onsets (SCALING ORDER step 2)
+        const fundamental = spacesPlot && spacesPlot.length > 0 ? (list => { let m = list[0]; for (let i = 1; i < list.length; i++) if (list[i] > m) m = list[i]; return m; })(spacesPlot) : 0;
 
         const data = {
             ratio: this.getRatio(nodeIndex, spaceValue, fundamental),
@@ -112,8 +113,11 @@ class NodePopups {
             octave--;
         }
 
-        // Convert to fraction
-        const fraction = this.decimalToFraction(ratio);
+        // Convert to fraction: exact from the integers when the core is loaded (SCALING ORDER step 1), else the search
+        const fraction = (typeof LRCModule !== 'undefined' && LRCModule.exactFoldedFraction
+            && Number.isSafeInteger(fundamental) && Number.isSafeInteger(spaceValue) && spaceValue <= fundamental)
+            ? LRCModule.exactFoldedFraction(fundamental, spaceValue)
+            : this.decimalToFraction(ratio);
 
         // Return with octave info if not octave 1
         if (octave === 1) {

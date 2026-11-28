@@ -1057,8 +1057,9 @@ class LRCHUDController {
         const layersDisplayText = displayLayers.length > 0 ? displayLayers.join(':') : '—';
         const updates = [
             { id: 'layers-display', value: layersDisplayText },
-            { id: 'grid-display', value: rhythmInfo.grid },
-            { id: 'fundamental-display', value: Math.round(rhythmInfo.fundamental) },
+            // exact strings past 2^53 (SCALING ORDER step 5); the same digits as before below it
+            { id: 'grid-display', value: rhythmInfo.gridExact ?? rhythmInfo.grid },
+            { id: 'fundamental-display', value: rhythmInfo.fundamentalExact ?? Math.round(rhythmInfo.fundamental) },
             { id: 'range-display', value: rhythmInfo.range.toFixed(2) },
             { id: 'rhythm-density', value: rhythmInfo.density.toFixed(1) },
             { id: 'pg-ratio', value: rhythmInfo.pulseToGrouping.toFixed(2) },
