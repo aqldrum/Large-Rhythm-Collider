@@ -46,7 +46,7 @@ import { INSTRUMENTS } from '../../Audio/voices/recipes.js';
 // entry restoration has nothing to restore for it anyway.
 export const ENGINE_SETTERS = Object.freeze({
   fundamental: setFundamentalOffset,   // cents (railParams 'fundamental' value is already in cents, ±1200 knob)
-  speed: setTargetOnsetRate,           // notes/sec — puts the engine in ONSET mode (SPEED replaces fixed/scaled)
+  speed: setTargetOnsetRate,           // notes/sec, whole sky — puts the engine in ONSET mode (SPEED replaces fixed/scaled)
   richness: setRichness,               // detent 1–3 — the largest chord the walk may reach for
   volume: setVolume,                   // [0,1] master trim ahead of the limiter
   mix: setMix,                         // [0,1] constant-power bed↔rows crossfade

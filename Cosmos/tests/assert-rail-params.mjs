@@ -49,8 +49,8 @@ check('linear FUNDAMENTAL is centred: pos 0/0.5/1 → −1200/0/+1200¢',
   normToValue(RAIL_PARAMS.fundamental, 0) === -1200 && normToValue(RAIL_PARAMS.fundamental, 0.5) === 0 &&
   normToValue(RAIL_PARAMS.fundamental, 1) === 1200);
 check('log SPEED travels evenly in ratio: the knob midpoint is the geometric mean of the ends',
-  near(normToValue(RAIL_PARAMS.speed, 0), 0.5) && near(normToValue(RAIL_PARAMS.speed, 1), 16) &&
-  near(normToValue(RAIL_PARAMS.speed, 0.5), Math.sqrt(0.5 * 16)));
+  near(normToValue(RAIL_PARAMS.speed, 0), 0.5) && near(normToValue(RAIL_PARAMS.speed, 1), 64) &&
+  near(normToValue(RAIL_PARAMS.speed, 0.5), Math.sqrt(0.5 * 64)));
 check('detent RICHNESS maps the travel to its three vocabulary stops',
   normToValue(RAIL_PARAMS.richness, 0) === 1 && normToValue(RAIL_PARAMS.richness, 0.5) === 2 && normToValue(RAIL_PARAMS.richness, 1) === 3);
 check('valueToNorm inverts normToValue for every curve',
@@ -59,7 +59,7 @@ check('valueToNorm inverts normToValue for every curve',
     near(valueToNorm(RAIL_PARAMS.fundamental, normToValue(RAIL_PARAMS.fundamental, pos)), pos)) &&
   valueToNorm(RAIL_PARAMS.richness, 2) === 0.5 && valueToNorm(RAIL_PARAMS.harmonySource, 'scale') === 1);
 check('setNorm drives the engine value through the curve, and norm() reads it back',
-  (() => { p.setNorm('speed', 0.5); return near(p.get('speed'), Math.sqrt(8)) && near(p.norm('speed'), 0.5); })());
+  (() => { p.setNorm('speed', 0.5); return near(p.get('speed'), Math.sqrt(32)) && near(p.norm('speed'), 0.5); })());
 
 console.log('\n  Change-listener API (knobs and the engine both subscribe)');
 let events = [];

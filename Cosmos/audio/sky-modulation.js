@@ -295,6 +295,24 @@ export function rankModulationDestinations(normalized, trigger, {
     a.cents - b.cents);
 }
 
+// A listener asked for a new root NOW (the R key): no trigger, dwell or settle gate, but the same destination
+// ranking. It must always move when the ladder holds any root but the current one, so the filters relax in
+// order: top band minus recents → top band → the whole ladder. null = nowhere to go.
+export function decideForcedRoot(normalized, {
+  chordDegrees = [],
+  harmonyTargets = [],
+  recentRoots = [],
+  tuningStrength = 2,
+} = {}, opts = {}) {
+  const trigger = { due: true, reason: 'manual', geographicCandidateIds: [] };
+  const rank = (recents, options) => rankModulationDestinations(normalized, trigger,
+    { chordDegrees, harmonyTargets, recentRoots: recents, tuningStrength }, options);
+  let ranking = rank(recentRoots, opts);
+  if (!ranking.length) ranking = rank([], opts);
+  if (!ranking.length) ranking = rank([], { ...opts, topBandWidth: 1 });   // fitness is 0..1, so 1 = every row
+  return ranking.length ? { trigger, ranking, winner: ranking[0], actionable: true } : null;
+}
+
 // Shared pure boundary decision used by live playback and the overlay. Bootstrap can be actionable
 // without a winner (that means "establish the incumbent"); later modulation is actionable only when a
 // trigger is due and ranking produced a concrete destination.

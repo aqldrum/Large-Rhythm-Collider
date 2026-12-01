@@ -1,4 +1,4 @@
-import { compileGridAudioProgram } from '../audio/cosmos-grid-audio-core.js?v=1';
+import { compileGridAudioProgram } from '../audio/cosmos-grid-audio-core.js?v=2';
 
 self.onmessage = event => {
   const { id, ...payload } = event.data || {};

@@ -17,7 +17,7 @@ import { approximateStarSize, buildTravelBloomSamples, travelBloomWeight } from 
 import { binarySearch } from './engine/oracle-core.js';
 // Phase 0 generative-music instrument: a dedicated audio layer, fully separate from the site's playback
 // engine (see cosmos-audio.js header). Cosmos owns wiring the lead voice + its live spatialization.
-import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode, audioDietState } from './audio/cosmos-audio.js';
+import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode, audioDietState, forceRootChange } from './audio/cosmos-audio.js';
 // The RAIL owns the engine's user-facing state (rail-view.js mounts it; flight-boot restores it on entry).
 // Every parameter BOTH surfaces express — mute, mix, modulation, MIDI out — is written through railParams so
 // there is exactly one owner and the two surfaces cannot disagree. See the audio-lab section below.
@@ -1307,7 +1307,7 @@ export function ensureFlight(canvas, hudEl) {
   pool = new SolverWorkerPool(new URL('./workers/abundance-worker.js?v=10', import.meta.url), poolSize);
   rootCompiler = new ProgramWorkerPool(new URL('./workers/sky-root-worker.js', import.meta.url));
   rootSolvePending = false;
-  rowCompiler = new ProgramWorkerPool(new URL('./workers/cull2-program-worker.js?v=1', import.meta.url), { size: ROW_COMPILE_WORKERS });
+  rowCompiler = new ProgramWorkerPool(new URL('./workers/cull2-program-worker.js?v=2', import.meta.url), { size: ROW_COMPILE_WORKERS });
   rowGeneration = 0; rowSelectionKey = ''; rowActiveIds = new Set(); rowPrewarmIds = new Set();
   composeClient = createComposeClient(); lastNodeByGrid.clear();   // COMPOSE MODE (E1): the Composer's workers, per session
   fieldMembershipDirty = true; fieldMembershipAt = -Infinity;   // a fresh session always does a full pass first
@@ -3623,6 +3623,8 @@ function bindControls() {
     // refuses spine placement). Only what is SEEN moves — the ship keeps the controls, the hearing and the key.
     if (firstPress && k === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey) setViewMode(viewMode === 'chase' ? 'first' : 'chase');
     if (firstPress && k === 'h') toggleHarmonyHold();   // H → freeze/release chord + solved root; transport keeps running
+    // R → change the sky root now (hidden; Cmd/Ctrl+R stays the browser's reload)
+    if (firstPress && k === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) forceRootChange();
     if (firstPress && k === 'c') { skyDebugOn = !skyDebugOn; if (skyDebugEl) skyDebugEl.style.display = skyDebugOn ? 'block' : 'none'; }   // C → toggle the Full Sky debug overlay (dev)
     // T → dump the audio-clock table (one row per motion mode) and start a fresh window. The protocol:
     // sit still ~10s, steer ~10s, fly ~10s, press T — the three rows are then directly comparable.

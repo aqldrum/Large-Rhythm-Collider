@@ -183,6 +183,27 @@ export function buildRowScheduleTables(events, grid, repeatCull) {
   return { eventGaps, seedTable };
 }
 
+// Attacks this program actually SOUNDS per grid cycle: ticks where at least one layer strikes. Mirrors the
+// scheduler's rules (spatial-grid-row-player.js _scheduleDeck): a layer repeating its own tone is a silent hold,
+// the hold memory clears at the loop wrap, and a muted literal 1/1 neither sounds nor touches that memory.
+// SPEED must count these, not events: when 1/1 is selected ~64% of a field's events are silent holds and when
+// it isn't almost none are, so counting events made the tempo leap whenever the root left 1/1 (12-01 bug).
+export function soundedAttacksPerCycle(events, repeatCull = true, rowFundamental = true) {
+  const held = new Map();
+  let attacks = 0;
+  for (const event of events || []) {
+    let struck = false;
+    for (const action of event.layerActions) {
+      if (!rowFundamental && action.rawFraction === '1/1') continue;
+      if (repeatCull && held.get(action.layer) === action.rawFraction) continue;
+      held.set(action.layer, action.rawFraction);
+      struck = true;
+    }
+    if (struck) attacks++;
+  }
+  return attacks;
+}
+
 // The lab readout intentionally retains rich diagnostics. The flight path must not structured-clone
 // that ~MB-scale object per star, so this is the immutable playback projection crossing the worker.
 export function compactGridAudioProgram(readout, metadata = {}) {
@@ -210,6 +231,8 @@ export function compactGridAudioProgram(readout, metadata = {}) {
     })),
     events,
     eventGaps,   // flat gap-ticks table; indexed by event.gapBase + layerAction index
+    soundedAttacks: soundedAttacksPerCycle(events, readout.repeatCull, true),           // ROW 1/1 on
+    soundedAttacksNoFundamental: soundedAttacksPerCycle(events, readout.repeatCull, false),   // ROW 1/1 off
     seedTable,   // per-layer occurrence ticks + rawFractions for the deck-swap seed binary search
     summary: {
       representativeRhythms: readout.summary.representativeRhythms,

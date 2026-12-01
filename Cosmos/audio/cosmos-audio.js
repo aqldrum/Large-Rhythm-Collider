@@ -10,7 +10,7 @@ import { nearestDegree } from '../engine/grid-core.js';
 import { CHORDS, START_CHORD_ID, chooseNextChord, candidateCosts, pushTabu, chordStepIndex, coverage as skyCoverage, perDegreeSupport, gainForDev,
   RICHNESS_LEVELS, RICHNESS_LEVEL_MIN, RICHNESS_LEVEL_MAX, maxCardinalityForRichness } from './sky-walk.js';
 import { normalizeRootLadder, resetPhraseTracker, observePhraseBoundary, pushRecentRoot,
-  classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary } from './sky-modulation.js';
+  classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary, decideForcedRoot } from './sky-modulation.js';
 import { AUDIO_MODES, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
 import { ROOM_FADE_TC, ROOM_UNWIRE_MARGIN, SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
@@ -167,11 +167,13 @@ const SCALED_CYCLE_DEFAULT = 12;   // seconds per grid cycle — grid 120's cycl
 const SCALED_RATE_MIN = 1, SCALED_RATE_MAX = 8000;   // ticks/s clamp; 8000 covers the largest charted grids
 const SCALED_RATE_HYSTERESIS = 0.06;   // only re-anchor the transport when the target moves >6% — the median
                                   // grid is a discrete step function, and every change re-anchors the epoch
-// SPEED knob (Phase 2.1, decision 2): denominated in TARGET ONSETS/SEC, log-scaled slow→fast. ticks/s AND
-// cycle-seconds both become DERIVED: ticksPerSec = clamp(targetOnsetRate × fieldOnsetTicks), since
-// onsets/sec × ticks/onset = ticks/sec. The [SCALED_RATE_MIN, MAX] tick clamp stays (a monster grid runs
-// slightly under target at the cap). Range ~today's 12s-cycle scaled feel; the default is frozen by ear in 2.1.
-const SPEED_ONSET_MIN = 0.5, SPEED_ONSET_MAX = 16, SPEED_ONSET_DEFAULT = 2.5;
+// SPEED knob (Phase 2.1, decision 2): TARGET NOTES/SEC FOR THE WHOLE SKY, log-scaled slow→fast (Avery's ruling
+// 2026-12-01; it was a per-star median until then). ticks/s AND cycle-seconds both become DERIVED:
+// ticksPerSec = clamp(targetOnsetRate × fieldOnsetTicks), since onsets/sec × ticks/onset = ticks/sec, with
+// fieldOnsetTicks = ticks between SOUNDING attacks anywhere in the field. A root or chord change that thins or
+// thickens the selection therefore cannot change the pace. The tick clamp stays. The max is 64, not 16: the
+// field used to run ~50 attacks/s at the default, and that busy end has to stay reachable.
+const SPEED_ONSET_MIN = 0.5, SPEED_ONSET_MAX = 64, SPEED_ONSET_DEFAULT = 2.5;
 const REVERB_WET = 0.3;          // shared send level (also SPACE's ambient send at the knob midpoint — see setSpace)
 const REVERB_SECONDS = 4, REVERB_DECAY = 3;   // procedural impulse: exp-decaying noise burst, no assets
 // SHARED ROOM (quality tier reverb: 'shared', Low): ONE short convolver for rows, bed and lead instead of the
@@ -243,7 +245,7 @@ let rowPanningModel = 'HRTF';   // quality-tier owned (setRowPanning); applied a
 
 // ── THREE CLOCKS ────────────────────────────────────────────────────────────────────────────────
 // GRID CLOCK (ticks). Spatial row programs run on actual grid steps, so SPEED converts its target
-// onsets/sec through the nearby field's median ticks/onset. This clock therefore changes with density.
+// notes/sec through the field's ticks per sounding attack. This clock therefore changes with density.
 //
 // LEAD CLOCK (onsets). Rhythm-card audition uses one tick per composite onset. Its rate is SPEED's
 // target onsets/sec DIRECTLY — feeding it the density-derived grid rate made cards race or drag as the
@@ -312,7 +314,7 @@ let scaledCycleSeconds = SCALED_CYCLE_DEFAULT;
 let targetOnsetRate = SPEED_ONSET_DEFAULT;   // SPEED knob: target onsets/sec (ONSET mode); ticks/s derives from it
 let fixedTickRate = 10;           // the raw ticks/s the tempo slider last asked for — restored on leaving scaled mode
 let scaledMedianGrid = 0;         // most recent median sounding grid (overlay + rate derivation)
-let fieldOnsetTicks = 0;          // median ticks between composite onsets across the field (glide length)
+let fieldOnsetTicks = 0;          // ticks between sounding attacks across the WHOLE field (SPEED + glide length)
 let currentField = [];            // last setField() items — also the input to coverage()
 // The solved harmonic frame starts on a PROVISIONAL 1/1 so playback has a deterministic anchor before
 // the first geographic solve. The first valid solve establishes it (possibly retaining 1/1) at a chord
@@ -728,20 +730,29 @@ export function setGridSpatialPose(items) {
 }
 
 // What the sounding field looks like, independent of speed mode: its median grid (scaled speed's input)
-// and its median onset gap in ticks (the portamento's input). Median on both, for the same reason — the
-// active set spans orders of magnitude and one distant monster must not drag the sky's pace or its glide.
+// and the field's onset gap in ticks (SPEED's and the portamento's input). Median grid because the active set
+// spans orders of magnitude and one distant monster must not drag the sky's pace.
 function noteFieldStats(items) {
-  const grids = [], gaps = [];
-  for (const item of items || []) {
-    const grid = item.program?.grid, events = item.program?.events?.length;
-    if (!Number.isFinite(grid)) continue;
-    grids.push(grid);
-    if (events > 0) gaps.push(grid / events);   // mean ticks between this star's composite onsets
-  }
+  const grids = [];
+  for (const item of items || []) if (Number.isFinite(item.program?.grid)) grids.push(item.program.grid);
   if (!grids.length) return;
-  grids.sort((a, b) => a - b); gaps.sort((a, b) => a - b);
+  grids.sort((a, b) => a - b);
   scaledMedianGrid = grids[grids.length >> 1];
-  fieldOnsetTicks = gaps.length ? gaps[gaps.length >> 1] : 0;
+  fieldOnsetTicks = skyOnsetTicks(items.map(item => item.program), rowFundamental);
+}
+
+// Pure: ticks between sounding attacks over a set of row programs — the reciprocal of their SUMMED attack
+// density (attacks per tick). Summed, not a median: the law is "this many notes per second from the whole sky",
+// so a selection change that silences or un-silences stars is absorbed here instead of reaching the ear as a
+// tempo change. Silent stars add nothing. → 0 when nothing sounds ("keep the rate we have").
+export function skyOnsetTicks(programs, withFundamental = true) {
+  let density = 0;
+  for (const program of programs || []) {
+    if (!(program?.grid > 0)) continue;
+    const attacks = withFundamental ? program.soundedAttacks : program.soundedAttacksNoFundamental;
+    density += (attacks ?? program.events?.length ?? 0) / program.grid;   // ?? — a program built without the counts
+  }
+  return density > 0 ? 1 / density : 0;
 }
 
 // Scaled speed: hold one grid cycle at scaledCycleSeconds by deriving ticks/s from the MEDIAN grid
@@ -760,7 +771,7 @@ export function scaledRateFor(grids, cycleSeconds) {
 }
 
 // SPEED's onset-rate analog of scaledRateFor (Phase 2.1), pure for the same headless guarding. A target
-// note rate in onsets/sec becomes a tick rate through the field's mean onset gap: onsets/sec × ticks/onset
+// note rate in onsets/sec becomes a tick rate through the field's onset gap (skyOnsetTicks): onsets/sec × ticks/onset
 // = ticks/sec, clamped by the same [SCALED_RATE_MIN, SCALED_RATE_MAX] rail. → null when no onset gap is
 // known yet (no rows sounding), meaning "keep the rate we have", exactly like scaledRateFor.
 export function onsetRateToTickRate(onsetRate, onsetTicks) {
@@ -769,7 +780,7 @@ export function onsetRateToTickRate(onsetRate, onsetTicks) {
 }
 
 // Both SCALED and ONSET re-derive the tick rate as the field churns (same hysteresis band — the median
-// grid and the median onset gap are both discrete step functions, and every change re-anchors the epoch).
+// grid and the field's onset gap are both discrete step functions, and every change re-anchors the epoch).
 function applyScaledRate() {
   const derived = speedMode === SPEED_MODES.SCALED ? scaledRateFor([scaledMedianGrid], scaledCycleSeconds)
     : speedMode === SPEED_MODES.ONSET ? onsetRateToTickRate(targetOnsetRate, fieldOnsetTicks)
@@ -797,7 +808,7 @@ export function setSpeedMode(mode, cycleSeconds) {
   return { mode: speedMode, cycleSeconds: scaledCycleSeconds, ticksPerSec, leadOnsetsPerSec: leadTicksPerSec, medianGrid: scaledMedianGrid };
 }
 
-// SPEED knob binding (Phase 2.1): set the target note rate in onsets/sec, switching speed into ONSET mode
+// SPEED knob binding (Phase 2.1): set the whole sky's target note rate in onsets/sec, switching speed into ONSET mode
 // (SPEED replaces the fixed/scaled toggle — decision 9). ticks/s re-derives immediately from the current
 // field's onset gap; the readout's cycle is the derived grid/rate. Clamped to the knob's [MIN, MAX] range.
 export function setTargetOnsetRate(rate) {
@@ -1678,7 +1689,26 @@ function proposalIncumbentFrom(row) {
 function applyRootPolicyAtBoundary() {
   const computation = rootPolicyComputation();
   if (!computation?.decision.actionable) return null;
-  const { decision, normalized } = computation;
+  return commitRootDecision(computation.decision, computation.normalized);
+}
+
+// The R key: change the root now, outside the chord clock. Uses the last solved ladder even if the camera has
+// moved since (there is no fresher one until it settles), and acts through HOLD, because the press is the
+// listener's own. Refuses — null — while a composition holds the transport, or with no ladder solved under
+// the current harmony frame, or when the ladder holds nothing but the current root.
+export function forceRootChange() {
+  if (flightHold) return null;
+  const computation = rootPolicyComputation();
+  if (!computation) return null;
+  const policy = currentHarmonyPolicy();
+  const decision = decideForcedRoot(computation.normalized, {
+    chordDegrees: policy.targets.filter(target => target % 100 === 0).map(target => target / 100),
+    harmonyTargets: policy.targets, recentRoots: recentSkyRoots, tuningStrength: LAMBDA_FIELD,
+  });
+  return decision ? commitRootDecision(decision, computation.normalized) : null;
+}
+
+function commitRootDecision(decision, normalized) {
   const previousRoot = { ...skyRoot };
   const wasEstablished = rootEstablished;
   const winner = decision.winner;

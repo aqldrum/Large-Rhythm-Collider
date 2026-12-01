@@ -16,7 +16,7 @@ console.log('═══ COSMOS RAIL BINDINGS — assertions ═══');
 
 console.log('\n  SPEED — target onsets/sec → tick rate (decision 2)');
 // onsets/sec × ticks/onset = ticks/sec, under the same [1, 8000] clamp as scaledRateFor.
-check('the onset rate becomes a tick rate through the field\'s mean onset gap',
+check('the onset rate becomes a tick rate through the field\'s onset gap',
   onsetRateToTickRate(2.5, 100).ticksPerSec === 250 && onsetRateToTickRate(2.5, 100).onsetTicks === 100);
 check('the tick clamp still holds at both ends (a monster grid runs under target at the cap)',
   onsetRateToTickRate(16, 8000).ticksPerSec === 8000 && onsetRateToTickRate(0.5, 1).ticksPerSec === 1);
@@ -24,7 +24,7 @@ check('with no onset gap known yet it yields null — "keep the rate we have", l
   onsetRateToTickRate(0, 100) === null && onsetRateToTickRate(2.5, 0) === null && onsetRateToTickRate(-1, 5) === null);
 check('setTargetOnsetRate clamps to the knob range and switches speed into ONSET mode',
   setTargetOnsetRate(3) === 3 && currentSpeedMode().mode === 'onset' && currentTargetOnsetRate() === 3 &&
-  setTargetOnsetRate(9999) === 16 && setTargetOnsetRate(0.01) === 0.5);
+  setTargetOnsetRate(9999) === 64 && setTargetOnsetRate(0.01) === 0.5);
 check('rhythm-card playback advances at the SPEED target itself, not the density-derived grid tick rate',
   setTargetOnsetRate(3) === 3 && currentSpeedMode().leadOnsetsPerSec === 3 &&
   onsetRateToTickRate(3, 100).ticksPerSec === 300);

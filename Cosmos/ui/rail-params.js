@@ -30,7 +30,7 @@ export const RAIL_PARAMS = Object.freeze({
   // ── persisted musical knobs (decision 8) — the shipped rail, grouped pitch / time / harmony / texture ──
   volume:      { default: 0.85, min: 0,     max: 1,    curve: 'linear', persist: true,  unit: '',         group: 'texture',   label: 'VOLUME' },
   fundamental: { default: 0,    min: -1200, max: 1200, curve: 'linear', persist: true,  unit: '¢',        group: 'pitch',     label: 'PITCH' },
-  speed:       { default: 2.5,  min: 0.5,   max: 16,   curve: 'log',    persist: true,  unit: ' notes/s', group: 'time',      label: 'SPEED' },
+  speed:       { default: 2.5,  min: 0.5,   max: 64,   curve: 'log',    persist: true,  unit: ' notes/s', group: 'time',      label: 'SPEED' },
   // RICHNESS is a DETENT over the chord vocabulary's cardinality tiers (2026-07-30), not a weight — Avery
   // heard the old linear knob as "~3–4 discrete musical levels, not a continuum", and it was, because an
   // incentive can only re-weight a vocabulary it cannot shrink. `stops` are the readout labels; the engine's
