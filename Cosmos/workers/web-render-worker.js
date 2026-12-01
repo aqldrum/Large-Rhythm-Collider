@@ -7,6 +7,7 @@ import { hilbertEncode, SIDE } from '../engine/hilbert.js';
 import { buildWebGraph, familyMembers } from '../engine/web-graph.js';
 import { planFamilyGrids, monotonicWebPath, shortestWebPath, buildArcPath, unitDelta, rideDuration } from '../engine/web-return.js';
 import { gravityWindowWeight } from '../engine/gravity-core.js';
+import { nearestFamilyGrid, solveTravelRoute } from '../engine/travel-route.js';
 // The one projection every Cosmos layer draws through. The frame message carries the EYE and the view basis,
 // which equal the ship's own in first person and pull back behind it in chase view.
 import { createViewFrame } from '../ui/view-frame.js';
@@ -251,15 +252,21 @@ function hilbertTubeCandidates(startGrid, homeGrid, base, bands) {
   return [...candidates];
 }
 
-function planReturn(webId, cameraStart, requestedTargetGrid) {
+// `fromGrid` (the traveller's own cell) finds a strand when none is loaded around the camera yet; `startGrid` is
+// the strand the Travel solver already chose; `finalGrid` is a rare destination past the Web leg's end (the Web
+// target is then the penultimate stop and the last leg runs straight to it).
+function planReturn(webId, cameraStart, requestedTargetGrid, { fromGrid = null, startGrid: solvedStart = null, finalGrid = null } = {}) {
   const web = webs.get(webId);
-  if (!web || !web.members?.length) throw new Error('Web has no local nodes yet.');
+  if (!web) throw new Error('Web is no longer on.');
   const targetGrid = Math.round(requestedTargetGrid);
   if (!(targetGrid > 0)) throw new Error('Web travel needs a valid destination grid.');
   if (web.dynamic ? targetGrid % web.base !== 0 : !web.members.includes(targetGrid))
     throw new Error('Destination grid does not contain this Web.');
-  let startGrid = null, nearest = Infinity;
-  for (const grid of web.members) { const d = distance3(cameraStart, gridAbsolute(grid)); if (d < nearest) { nearest = d; startGrid = grid; } }
+  let startGrid = solvedStart, nearest = Infinity;
+  if (startGrid == null) for (const grid of web.members || []) { const d = distance3(cameraStart, gridAbsolute(grid)); if (d < nearest) { nearest = d; startGrid = grid; } }
+  if (startGrid == null && web.dynamic && placement === 'hilbert' && fromGrid != null)
+    startGrid = nearestFamilyGrid(fromGrid, web.base, Infinity)?.grid ?? null;
+  if (startGrid == null) throw new Error('Web has no local nodes yet.');
   let grids, logicalNodes, sampled = false;
   if (web.dynamic) {
     const logicalPlan = planFamilyGrids(startGrid, targetGrid, web.base, WEB_ROUTE_MAX);
@@ -278,7 +285,9 @@ function planReturn(webId, cameraStart, requestedTargetGrid) {
     if (!grids) throw new Error('No connected strand reaches that destination.');
     logicalNodes = grids.length;
   }
-  const gridPoints = grids.map(gridAbsolute), homePoint = gridAbsolute(targetGrid);
+  if (finalGrid != null && finalGrid !== targetGrid) grids = [...grids, finalGrid];
+  const arriveGrid = grids[grids.length - 1];
+  const gridPoints = grids.map(gridAbsolute), homePoint = gridAbsolute(arriveGrid);
   const beforeHome = gridPoints.length > 1 ? gridPoints[gridPoints.length - 2] : cameraStart;
   const homeDirection = unitDelta(beforeHome, homePoint);
   const standoffMax = placement === 'hilbert' ? CELL * 0.8 : 700;
@@ -286,7 +295,7 @@ function planReturn(webId, cameraStart, requestedTargetGrid) {
   const arrival = homePoint.map((value, i) => value - homeDirection[i] * standoff);
   const path = buildArcPath([cameraStart, ...gridPoints.slice(0, -1), arrival], WEB_ROUTE_SUBDIV);
   routePath = { webId, path, homePoint, grids };
-  return { webId, targetGrid, startGrid, logicalNodes, sampled, routeNodes: grids.length,
+  return { webId, targetGrid: arriveGrid, startGrid, logicalNodes, sampled, routeNodes: grids.length,
     duration: rideDuration(logicalNodes), path, homePoint, arrival, homeDirection };
 }
 
@@ -315,7 +324,9 @@ self.onmessage = event => {
       const result = render(message.frame); self.postMessage({ type: 'frameDone', frameId: message.frameId, ...result });
     } else if (message.type === 'request') {
       if (message.op === 'planReturn') self.postMessage({ type: 'response', id: message.id,
-        result: planReturn(message.webId, message.cameraStart, message.targetGrid) });
+        result: planReturn(message.webId, message.cameraStart, message.targetGrid, message) });
+      else if (message.op === 'solveRoute') self.postMessage({ type: 'response', id: message.id,
+        result: solveTravelRoute(message.fromGrid, message.targetGrid) });
     }
   } catch (error) {
     if (message.type === 'frame') self.postMessage({ type: 'frameDone', frameId: message.frameId, hover: null, counts: [], error: error.message });

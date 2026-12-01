@@ -12,6 +12,8 @@ import { HILBERT_WORLD_MAX, HILBERT_WORLD_MIN, clampHilbertWorld, containHilbert
 import { GOLDEN, cardColor, CHARTED } from './engine/bloom-core.js';
 import { rhythmTriples, rhythmDoubles, rhythmMotifKeys } from './engine/mn-core.js';
 import { routeCameraBasis, sampleArcPath } from './engine/web-return.js';
+import { createTravelPanel } from './ui/travel-panel.js';
+import { createTapReader } from './engine/tap-reader.js';
 import { approximateStarSize, buildTravelBloomSamples, travelBloomWeight } from './engine/web-travel-bloom.js';
 // agents.js (Collider-Battle ships / dragon-tail game) is DEFERRED for the POC and intentionally not ported.
 import { binarySearch } from './engine/oracle-core.js';
@@ -708,19 +710,25 @@ function releaseWebReturnLook(ride) {
   cam.pitch = Math.max(-1.4, Math.min(1.4, cam.pitch));
 }
 
-function beginWebReturn(webId, destination = 'anchor') {
+// `route` is the Travel panel's: { targetGrid, startGrid, finalGrid, opens } (see travelTo). Without it the ride
+// runs to one of the Web's own three stops.
+function beginWebReturn(webId, destination = 'anchor', route = null) {
   const web = activeWebs.get(webId);
-  const targetGrid = destination === 'origin' ? web?.originGrid
+  const targetGrid = route ? route.targetGrid
+                   : destination === 'origin' ? web?.originGrid
                    : destination === 'apex'   ? web?.apexGrid
                    : web?.homeGrid;
   if (!web || targetGrid == null || !webRenderer) return;
   bloomWebId = webId;
   const generation = ++webRouteGeneration;
+  for (const other of activeWebs.values()) other.routePlanning = false;   // only the newest plan is live
+  travelArrival = null;                                                   // …and a new ride forgets the last arrival
   web.visible = true; web.routePlanning = true; web.rideProgress = 0;
-  web.rideDestination = destination; web.rideTargetGrid = targetGrid;
-  web.rideStatus = `stitching ${destination} route off-thread`;
+  web.rideDestination = destination; web.rideTargetGrid = route?.finalGrid ?? targetGrid;
+  web.rideStatus = `stitching ${destination === 'travel' ? `grid ${web.rideTargetGrid.toLocaleString()}` : destination} route off-thread`;
   webRenderer.visibility(webId, true); selected = { kind: 'web', webId }; webRenderer.select(webId); showDetail(selected);
-  webRenderer.request('planReturn', { webId, cameraStart: cameraAbsolute(), targetGrid }).then(result => {
+  webRenderer.request('planReturn', { webId, cameraStart: cameraAbsolute(), targetGrid,
+    fromGrid: cam.anchor, startGrid: route?.startGrid ?? null, finalGrid: route?.finalGrid ?? null }).then(result => {
     if (generation !== webRouteGeneration || !activeWebs.has(webId)) { webRenderer.clearRoute(); return; }
     web.routePlanning = false;
     const liftHeight = placement === 'hilbert' ? CELL * WEB_RETURN_LIFT_CELLS : WEB_RETURN_LIFT_SPINE;
@@ -728,7 +736,8 @@ function beginWebReturn(webId, destination = 'anchor') {
     // Aim once from the elevated rail toward a point ahead on the actual strand. Position remains
     // route-owned afterward, while arrow-key steering stays fully available during travel.
     const openingTangent = webReturnRailTangent(result.path, 0.0001, frameWindow), lift = webReturnLift(openingTangent);
-    returnRide = { ...result, destination, elapsed: 0, lastUi: 0, liftHeight, frameWindow, lift, pathProgress: 0 };
+    // `opens` = the typed destination. Never named `arrival`: that is the planner's stopping point, in `result`.
+    returnRide = { ...result, destination, opens: route?.opens || null, elapsed: 0, lastUi: 0, liftHeight, frameWindow, lift, pathProgress: 0 };
     const lookProgress = Math.min(1, Math.max(0.0001, liftHeight * 4 / Math.max(1, result.path.total)));
     const lookAt = sampleArcPath(result.path, lookProgress).position;
     const elevated = result.path.points[0].map((value, i) => value + lift[i] * liftHeight);
@@ -781,10 +790,89 @@ function stepWebReturn(now, dt) {
   cam.off = [arrival[0] - hc[0] * scale, arrival[1] - hc[1] * scale, arrival[2] - hc[2] * scale];
   cosmos.setCamera(cam.anchor); camSpeed = 0;
   web.rideProgress = 1;
-  web.rideStatus = `${ride.destination === 'origin' ? 'origin' : ride.destination === 'apex' ? 'apex' : 'anchor'} reached · grid ${ride.targetGrid.toLocaleString()}`;
+  web.rideStatus = `${ride.destination === 'travel' ? 'destination' : ride.destination} reached · grid ${ride.targetGrid.toLocaleString()}`;
   releaseWebReturnLook(ride);
   returnRide = null; webRenderer?.clearRoute(); showDetail(selected);
+  if (ride.opens) travelArrival = { ...ride.opens, until: now + TRAVEL_ARRIVAL_MS };
   return true;
+}
+
+// ══ TRAVEL (the pin, 2026-12-01) ══════════════════════════════════════════════════════════════════════════════
+// A typed grid or rhythm becomes an ordinary Web ride: the Web worker solves which connector goes there
+// (engine/travel-route.js), that connector's Web is switched on if it isn't already, and beginWebReturn flies it.
+// On arrival the destination opens as if it had been clicked.
+const TRAVEL_ARRIVAL_MS = 6000;   // how long to wait for the destination star to load after the ride ends
+let travelPanel = null, travelArrival = null, travelUiAt = 0;
+
+async function travelTo(destination, webId = null) {
+  if (!webRenderer || placement !== 'hilbert') throw new Error('Travel needs the cube.');
+  if (destination.grid === cam.anchor) {   // already here: open it, no ride
+    if (returnRide) cancelWebReturn();
+    travelArrival = { ...destination, until: performance.now() + TRAVEL_ARRIVAL_MS, here: true }; return;
+  }
+  if (webId) { beginWebReturn(webId, 'travel', { targetGrid: destination.grid, opens: destination }); return; }
+  const generation = ++webRouteGeneration;
+  for (const web of activeWebs.values()) web.routePlanning = false;
+  const route = await webRenderer.request('solveRoute', { fromGrid: cam.anchor, targetGrid: destination.grid });
+  if (generation !== webRouteGeneration) return;   // a newer ride, or Esc, replaced this one
+  const id = `mn:${route.connector.key}`;
+  if (!activeWebs.has(id)) toggleMNWeb(id, route.connector.base, route.webTarget);
+  if (!activeWebs.has(id)) throw Object.assign(new Error('All ten Webs are on. Hide or clear one to make room for this route.'), { code: 'webs-full' });
+  beginWebReturn(id, 'travel', { targetGrid: route.webTarget, startGrid: route.startGrid,
+    finalGrid: route.hop ? route.targetGrid : null, opens: destination });
+}
+
+function openTravelArrival(now) {
+  if (!travelArrival) return;
+  const { grid, layers, key, until } = travelArrival, z = cosmos.zones.get(grid);
+  if (!travelArrival.here && selected?.kind !== 'web') { travelArrival = null; return; }   // the player has already moved on
+  const planned = z && z.state !== 'pending' && z.state !== 'planning';   // a monster only shows itself once planned
+  if (!planned && now < until) return;
+  travelArrival = null;
+  if (!z) return;
+  cosmos.setFocus(grid);
+  if (planned && !z.monster && !z.unsolvable) {
+    if (!bloomed.has(grid)) { delete z._bloom; bloomed.add(grid); gravitySyncDirty = true; }
+    ensureFocusBloom(z);
+  }
+  // A typed rhythm opens its own card at once; the draw loop joins it to its node when the bloom streams it in.
+  selected = layers ? { kind: 'node', id: `${grid}:-1`, typed: true, grid, layers, key, dense: false,
+    charted: indexKeys ? binarySearch(indexKeys, key) >= 0 : false } : { kind: 'star', grid };
+  webRenderer?.select(bloomWebId);
+  if (layers) setRhythmAudition(selected);
+  showDetail(selected);
+}
+
+function adoptTypedNode(node, id) {
+  const { typed, ...typedNode } = selected;
+  selected = { ...typedNode, id, c: node.c, dense: node.dense, fund: node.fund, rs: node.rs, charted: node.charted };
+  lastNodeByGrid.set(selected.grid, +id.split(':')[1]);
+  if (inspectedNode?.key === selected.key) renderRhythmInspector(selected);
+}
+
+function buildTravelPanel() {
+  const button = document.getElementById('cosmos-travel-btn'), panel = document.getElementById('cosmos-travel-panel');
+  if (!button || !panel) return;
+  travelPanel = createTravelPanel({ button, panel, hooks: {
+    webs: () => [...activeWebs.values()].sort((a, b) => a.slot - b.slot).map(web => {
+      const riding = !!(web.routePlanning || returnRide?.webId === web.tag);
+      return { id: web.tag, slot: web.slot, label: webLabel(web), color: web.color, visible: web.visible !== false, riding,
+        homeGrid: web.homeGrid, originGrid: web.originGrid, apexGrid: web.apexGrid,
+        status: riding && !web.routePlanning ? `${Math.round((web.rideProgress || 0) * 100)}% there` : web.rideStatus };
+    }),
+    reaches: (id, grid) => {
+      const web = activeWebs.get(id);
+      return !!web && (web.dynamic ? grid % web.base === 0 : !!mtagGrids?.get(web.tag)?.includes(grid));
+    },
+    preview: grid => webRenderer ? webRenderer.request('solveRoute', { fromGrid: cam.anchor, targetGrid: grid }) : Promise.reject(new Error('Not flying yet.')),
+    travel: travelTo,
+    tap: createTapReader(() => new Worker(new URL('./workers/tap-worker.js?v=2', import.meta.url), { type: 'module' })),
+    ride: (id, stop) => beginWebReturn(id, stop),
+    toggle: id => { const web = activeWebs.get(id); if (web) toggleSlot(web.slot); },
+    remove: removeWeb,
+    cancel: () => cancelWebReturn(),
+    onOpenChange: open => { if (open) { helpPanelEl?.classList.remove('open'); setViewPanelOpen(false); } },
+  } });
 }
 
 // Draw the Collider-Battle ships: each agent's tunnel-trail (fading polyline) + a velocity-oriented cube
@@ -1128,12 +1216,13 @@ export function ensureFlight(canvas, hudEl) {
     viewBtnEl = document.getElementById('cosmos-view-btn'); viewPanelEl = document.getElementById('cosmos-view-panel');
     // The ? (reference: keys + solve queue) and the view button (settings) are two popups; opening one closes the other.
     if (helpBtn && helpPanelEl) helpBtn.addEventListener('click', () => {
-      setViewPanelOpen(false);
+      setViewPanelOpen(false); travelPanel?.setOpen(false);
       helpPanelEl.classList.toggle('open');
     });
+    buildTravelPanel();
     // In CLEAN screen the view button is the one control left: it restores the HUD and opens the View popup.
     if (viewBtnEl && viewPanelEl) viewBtnEl.addEventListener('click', () => {
-      helpPanelEl?.classList.remove('open');
+      helpPanelEl?.classList.remove('open'); travelPanel?.setOpen(false);
       if (viewOptions.get('screen') === 'clean') { viewOptions.set('screen', 'full'); setViewPanelOpen(true); }
       else setViewPanelOpen(!viewPanelEl.classList.contains('open'));
     });
@@ -1324,13 +1413,14 @@ export function ensureFlight(canvas, hudEl) {
   // Placement: the owner prefers the 3D CUBE, so hilbert is the default here; ?placement=spine flies the 1D spine.
   placement = new URLSearchParams(location.search).get('placement') === 'spine' ? 'spine' : 'hilbert';
   setPlacement(placement);
+  const travelBtn = document.getElementById('cosmos-travel-btn'); if (travelBtn) travelBtn.hidden = placement !== 'hilbert';   // routes are solved in cube cells
   // A transferred canvas cannot be transferred a second time after exit/re-entry, so each flight session
   // replaces the inert overlay element with a fresh identical canvas before starting its Web worker.
   const previousWebCanvas = document.getElementById('cosmos-web-canvas');
   webCanvas = previousWebCanvas.cloneNode(false); previousWebCanvas.replaceWith(webCanvas);
   if (!webCanvas.transferControlToOffscreen) throw new Error('Cosmos Webs require OffscreenCanvas support.');
   webZoneAdded = []; webZoneRemoved = []; webRouteGeneration++;
-  webRenderer = new WebRenderer(new URL('./workers/web-render-worker.js?v=4', import.meta.url), webCanvas, placement, message => {
+  webRenderer = new WebRenderer(new URL('./workers/web-render-worker.js?v=5', import.meta.url), webCanvas, placement, message => {
     hoverWeb = message.hover || null;
     for (const [id, visibleNodes, localNodes] of message.counts || []) {
       const web = activeWebs.get(id); if (web) { web.visibleNodes = visibleNodes; web.localNodes = localNodes; }
@@ -1432,6 +1522,7 @@ export function stopFlight() {
   bloomed.clear(); bloomCache.clear(); bloomPlanning.clear(); bloomInFlight = 0;
   activeWebs.clear(); webColorN = 0; bloomWebId = null;
   returnRide = null; selected = null; hover = null; hoverWeb = null;
+  travelArrival = null; travelPanel?.setOpen(false);
   leadVoice = null; stopAudio(); audibleIds = new Set(); rowActiveIds = new Set(); rowPrewarmIds = new Set();   // kill the cosmos-audio transport, mirroring the worker teardown
   constellation.reset(); constellationCursor = null;   // no figure, no cursor and no dev handle survive an exit
   if (typeof window !== 'undefined') delete window.__cosmosConstellation;
@@ -2501,7 +2592,7 @@ function applyViewOption(name, value) {
     setViewMode(value);
   } else if (name === 'screen') {
     document.getElementById('cosmos-view')?.classList.toggle('clean-screen', value === 'clean');
-    if (value === 'clean') { helpPanelEl?.classList.remove('open'); setViewPanelOpen(false); }
+    if (value === 'clean') { helpPanelEl?.classList.remove('open'); setViewPanelOpen(false); travelPanel?.setOpen(false); }
   }
   paintViewSection();
 }
@@ -2833,6 +2924,8 @@ function loop() {
   let phaseMark = phaseAt;
   const phase = name => { const t = performance.now(); audioTelemetry.phase(name, t - phaseMark); phaseMark = t; };
   cosmos.tick(dt);
+  openTravelArrival(now);
+  if (travelPanel?.open && now - travelUiAt > 250) { travelUiAt = now; travelPanel.refresh(); }
   phase('zones');
   if (webZoneAdded.length || webZoneRemoved.length) {
     const added = webZoneAdded; const removed = webZoneRemoved; webZoneAdded = []; webZoneRemoved = [];
@@ -3418,6 +3511,7 @@ function loop() {
       ctx.globalAlpha = a0; ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(sp.x, sp.y, r, 0, 7); ctx.fill();
       if (p.dense) { ctx.globalAlpha = a0 * 0.5; ctx.strokeStyle = p.col; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(sp.x, sp.y, r + 1.6, 0, 7); ctx.stroke(); }
       const nid = g + ':' + pi;
+      if (selected?.typed && selected.grid === g && selected.key === p.key) adoptTypedNode(p, nid);
       if (selected && selected.kind === 'node' && selected.id === nid) selPos = { x: sp.x, y: sp.y, r };
       if (havePtr) { const dx = sp.x - mouseX, dy = sp.y - mouseY, d2 = dx * dx + dy * dy; if (d2 < pickNodeD2) { pickNodeD2 = d2; pickNode = { kind: 'node', id: nid, grid: g, c: p.c, dense: p.dense, layers: p.layers, fund: p.fund, rs: p.rs, key: p.key, charted: p.charted, x: sp.x, y: sp.y, r }; } }
     }
@@ -3471,7 +3565,7 @@ function loop() {
     for (let s = 0; s < WEB_MAX; s++) { const w = bySlot.get(s); if (!w) continue; chips += `<span style="color:${w.color};opacity:${w.visible === false ? 0.35 : 1};font-weight:bold">${s === 9 ? '0' : s + 1}</span>`; }
     webHud = ` · ◈ ${chips}`;
   }
-  const rideHud = returnRide ? ` · <span style="color:${activeWebs.get(returnRide.webId)?.color || 'var(--known)'}">↢ ${returnRide.destination === 'anchor' ? `grid ${returnRide.targetGrid.toLocaleString()}` : returnRide.destination} ${Math.round((activeWebs.get(returnRide.webId)?.rideProgress || 0) * 100)}%</span>` : '';
+  const rideHud = returnRide ? ` · <span style="color:${activeWebs.get(returnRide.webId)?.color || 'var(--known)'}">↢ ${returnRide.destination === 'anchor' || returnRide.destination === 'travel' ? `grid ${returnRide.targetGrid.toLocaleString()}` : returnRide.destination} ${Math.round((activeWebs.get(returnRide.webId)?.rideProgress || 0) * 100)}%</span>` : '';
   const gravityHud = gravityRenderer && (gravityOn() || gravityRenderer.activation > 0.001)
     ? ` · <span style="color:var(--known)">◎ gravity ${Math.round(gravityRenderer.activation * 100)}%</span>` : '';
   hud.innerHTML = `grid <b>${cam.anchor.toLocaleString()}</b>${focusHud}${webHud}${rideHud}${gravityHud}`;

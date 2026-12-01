@@ -627,6 +627,13 @@
         <div id="tooltip"></div>
         <!-- The sounding chord, top-right beside the ? button. Two stacked faces so a change cross-fades (flight-view.js drawChordOverlay). -->
         <div id="cosmos-chord" aria-label="chord"><span class="chord-face"></span><span class="chord-face"></span></div>
+        <!-- travel pin (left end of the button row) → toggles the TRAVEL popup (built by Cosmos/ui/travel-panel.js). Cube only. -->
+        <button id="cosmos-travel-btn" title="Travel" aria-label="Travel" aria-expanded="false" aria-controls="cosmos-travel-panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 0 1 13 0c0 5.2-6.5 11-6.5 11z"></path>
+                <circle cx="12" cy="10" r="2.2"></circle>
+            </svg>
+        </button>
         <!-- help button (top-right) → toggles an info popup: flight controls + live solve queue (more to come) -->
         <button id="cosmos-help-btn" title="Controls &amp; status" aria-label="Controls and status">?</button>
         <!-- view button (between help and home) → toggles the VIEW options popup (pills built from Cosmos/ui/view-options.js) -->
@@ -655,6 +662,7 @@
                 <div id="cosmos-help-live" class="help-body"></div>
             </div>
         </div>
+        <div id="cosmos-travel-panel"></div>
         <div id="cosmos-view-panel">
             <div class="help-sec">
                 <div class="help-h">View</div>

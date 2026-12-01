@@ -3600,7 +3600,7 @@ body.cosmos-active #cosmos-view {
 
 /* flight controls hint — bottom-left, where the filter panel used to sit; muted, unobtrusive */
 /* help button (top-right) + info popup — flight controls + live solve queue (iterate: add more sections here) */
-/* Top-right row, right to left: home · view · help · chord name. */
+/* Top-right row, right to left: home · view · help · travel · chord name. */
 #cosmos-help-btn {
     position: absolute; right: 88px; top: 14px; z-index: 521;
     width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
@@ -3611,15 +3611,17 @@ body.cosmos-active #cosmos-view {
 }
 #cosmos-help-btn:hover { color: var(--hud-accent); border-color: var(--hud-accent); }
 /* view button (between help and home) — opens the VIEW options popup; muted like help, not accented like home */
-#cosmos-view-btn {
+#cosmos-view-btn, #cosmos-travel-btn {
     position: absolute; right: 52px; top: 14px; z-index: 521;
     width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; padding: 0;
     background: var(--hud-bg); border: 1px solid var(--hud-border); border-radius: 50%;
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 2px 10px rgba(0,0,0,.3);
     color: var(--hud-text-muted); cursor: pointer; transition: all var(--transition-speed);
 }
-#cosmos-view-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#cosmos-view-btn:hover, #cosmos-view-btn[aria-expanded="true"] { color: var(--hud-accent); border-color: var(--hud-accent); }
+#cosmos-travel-btn { right: 124px; }
+#cosmos-travel-btn[hidden] { display: none; }
+#cosmos-view-btn svg, #cosmos-travel-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#cosmos-view-btn:hover, #cosmos-view-btn[aria-expanded="true"], #cosmos-travel-btn:hover, #cosmos-travel-btn[aria-expanded="true"] { color: var(--hud-accent); border-color: var(--hud-accent); }
 /* home button (top-right corner) — always the house-green accent, exits Cosmos on click */
 #cosmos-home-btn {
     position: absolute; right: 16px; top: 14px; z-index: 521;
@@ -3630,16 +3632,16 @@ body.cosmos-active #cosmos-view {
 }
 #cosmos-home-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #cosmos-home-btn:hover { background: rgba(0,255,136,.14); border-color: var(--hud-accent); }
-#cosmos-help-panel, #cosmos-view-panel {
+#cosmos-help-panel, #cosmos-view-panel, #cosmos-travel-panel {
     position: absolute; right: 88px; top: 48px; z-index: 521; display: none; width: 230px;
     background: var(--hud-bg); border: 1px solid var(--hud-border); border-radius: var(--border-radius);
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 2px 10px rgba(0,0,0,.3);
     padding: 12px 14px; font-family: var(--sans); font-size: 11px; color: var(--dim);
 }
 #cosmos-view-panel { right: 52px; width: auto; }
-#cosmos-help-panel.open, #cosmos-view-panel.open { display: block; }
-#cosmos-help-panel .help-sec + .help-sec, #cosmos-view-panel .help-sec + .help-sec { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hud-border); }
-#cosmos-help-panel .help-h, #cosmos-view-panel .help-h { font-size: 10px; font-weight: 500; letter-spacing: 1px; text-transform: uppercase; color: var(--hud-accent); margin-bottom: 6px; }
+#cosmos-help-panel.open, #cosmos-view-panel.open, #cosmos-travel-panel.open { display: block; }
+#cosmos-help-panel .help-sec + .help-sec, #cosmos-view-panel .help-sec + .help-sec, #cosmos-travel-panel .help-sec + .help-sec { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hud-border); }
+#cosmos-help-panel .help-h, #cosmos-view-panel .help-h, #cosmos-travel-panel .help-h { font-size: 10px; font-weight: 500; letter-spacing: 1px; text-transform: uppercase; color: var(--hud-accent); margin-bottom: 6px; }
 #cosmos-help-panel .help-kv { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 #cosmos-help-panel .help-kv span { color: var(--dim); }
 #cosmos-help-panel .help-kv b { color: var(--ink); font-family: var(--mono); font-weight: 600; white-space: nowrap; }
@@ -3685,10 +3687,69 @@ body.cosmos-active #cosmos-view {
 #cosmos-view-panel .quality-note { margin-top: 6px; max-width: 220px; font-size: 10px; line-height: 1.35; color: var(--hud-text); }
 #cosmos-view-panel .quality-note:empty { display: none; }
 
-/* The sounding chord — top-right, just left of the ? button, on the buttons' 26px line. Two stacked faces: the
+/* TRAVEL popup — the destination field, then every Web that is on with its three stops. Each row carries its Web's colour. */
+#cosmos-travel-panel { right: 124px; width: 264px; max-width: calc(100vw - 32px); box-sizing: border-box; max-height: calc(100vh - 170px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#cosmos-travel-panel .travel-form { display: flex; gap: 6px; }
+#cosmos-travel-panel .travel-input {
+    flex: 1; min-width: 0; height: 28px; padding: 0 8px; box-sizing: border-box; background: rgba(255,255,255,.04);
+    border: 1px solid var(--hud-border); border-radius: 4px; color: var(--ink); font: 500 13px var(--mono);
+}
+#cosmos-travel-panel .travel-input:focus { outline: none; border-color: var(--hud-accent); }
+#cosmos-travel-panel .travel-input::placeholder { color: var(--dim); opacity: .7; }
+#cosmos-travel-panel .travel-go {
+    padding: 0 11px; border: 1px solid var(--hud-accent); border-radius: 4px; background: var(--hud-accent); color: #0b0d10;
+    font: 600 10px var(--sans); letter-spacing: .8px; cursor: pointer;
+}
+#cosmos-travel-panel .travel-go:disabled { background: transparent; border-color: var(--hud-border); color: var(--dim); cursor: default; }
+#cosmos-travel-panel .travel-kind { margin-top: 6px; font: 500 10px var(--mono); color: var(--hud-text); }
+#cosmos-travel-panel .travel-kind:empty, #cosmos-travel-panel .travel-note:empty, #cosmos-travel-panel .travel-web-status:empty { display: none; }
+#cosmos-travel-panel .travel-note { margin-top: 4px; font-size: 11px; line-height: 1.4; color: var(--hud-text-muted); }
+#cosmos-travel-panel .travel-note.warn { color: var(--hud-text); }
+#cosmos-travel-panel .travel-link { padding: 0; border: 0; background: none; color: var(--hud-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+#cosmos-travel-panel .travel-web + .travel-web { margin-top: 10px; }
+#cosmos-travel-panel .travel-web.off .travel-web-name { opacity: .4; }
+#cosmos-travel-panel .travel-web-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+#cosmos-travel-panel .travel-web-name { padding: 0; border: 0; background: none; color: var(--web); font: 600 12px var(--mono); white-space: pre; cursor: pointer; }
+#cosmos-travel-panel .travel-web-clear { padding: 0 4px; border: 0; background: none; color: var(--dim); font-size: 14px; line-height: 1; cursor: pointer; }
+#cosmos-travel-panel .travel-web-clear:hover { color: var(--ink); }
+#cosmos-travel-panel .travel-web-stops { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+#cosmos-travel-panel .travel-stop {
+    display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; padding: 4px 2px; cursor: pointer;
+    background: color-mix(in srgb, var(--web) 12%, transparent); border: 1px solid color-mix(in srgb, var(--web) 55%, transparent);
+    border-radius: 4px; color: var(--web); font: 600 10px var(--sans);
+}
+#cosmos-travel-panel .travel-stop:hover { background: color-mix(in srgb, var(--web) 26%, transparent); }
+#cosmos-travel-panel .travel-stop span { font: 500 9px var(--sans); letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+#cosmos-travel-panel .travel-stop b { font: 600 10px var(--mono); }
+#cosmos-travel-panel .travel-stop.wide { grid-column: 1 / -1; padding: 6px 4px; }
+#cosmos-travel-panel .travel-web-status { margin-top: 4px; font-size: 10px; color: var(--hud-text-muted); }
+/* TAP — the pad shows the take as dots; fineness sits under it. */
+#cosmos-travel-panel .travel-tap[hidden], #cosmos-travel-panel .travel-webs[hidden] { display: none; }
+#cosmos-travel-panel .travel-pad {
+    position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 54px; padding: 0; overflow: hidden;
+    border: 1px solid var(--hud-border); border-radius: 4px; background: rgba(255,255,255,.04); color: var(--hud-text-muted); cursor: pointer;
+    touch-action: none; user-select: none; -webkit-user-select: none; transition: background 160ms ease-out;
+}
+#cosmos-travel-panel .travel-pad:hover { border-color: var(--hud-accent); }
+#cosmos-travel-panel .travel-pad.hit { background: rgba(0,255,136,.2); transition: none; }
+#cosmos-travel-panel .travel-pad-text { font: 600 10px var(--sans); letter-spacing: 1.4px; pointer-events: none; }
+#cosmos-travel-panel .travel-pad-trace { position: absolute; left: 10px; right: 10px; top: 0; bottom: 0; pointer-events: none; }
+#cosmos-travel-panel .travel-pad-trace i { position: absolute; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--hud-accent); }
+#cosmos-travel-panel .travel-fine { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+#cosmos-travel-panel .travel-fine span { font: 500 9px var(--sans); letter-spacing: 1px; text-transform: uppercase; color: var(--dim); }
+#cosmos-travel-panel .travel-fine-slider { flex: 1; min-width: 0; height: 14px; margin: 0; accent-color: var(--hud-accent); cursor: pointer; }
+/* WEBS header — a fold, closed until opened. */
+#cosmos-travel-panel .travel-fold { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 0; padding: 0; border: 0; background: none; font-family: var(--sans); text-align: left; cursor: pointer; }
+#cosmos-travel-panel .travel-fold::after { content: ''; width: 5px; height: 5px; margin-right: 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 140ms ease-out; }
+#cosmos-travel-panel .travel-fold[aria-expanded="true"]::after { transform: rotate(45deg); }
+#cosmos-travel-panel .travel-fold[aria-expanded="true"] { margin-bottom: 8px; }
+@media (prefers-reduced-motion: reduce) { #cosmos-travel-panel .travel-pad, #cosmos-travel-panel .travel-fold::after { transition: none; } }
+@media (max-width: 520px) { #cosmos-travel-panel { right: 16px; } }
+
+/* The sounding chord — top-right, just left of the travel pin, on the buttons' 26px line. Two stacked faces: the
    new name fades in as the old one fades out. Right-aligned so a longer name grows leftward, away from the ?. */
 #cosmos-chord {
-    position: absolute; right: 124px; top: 14px; height: 26px; z-index: 510;
+    position: absolute; right: 160px; top: 14px; height: 26px; z-index: 510;
     display: grid; justify-items: end; align-items: center; pointer-events: none; opacity: 0; transition: opacity 1.2s ease;
     font: 400 14px var(--sans); line-height: 26px; color: var(--ink); text-shadow: 0 1px 6px rgba(0,0,0,.7);
 }
@@ -3705,6 +3766,7 @@ body.cosmos-active #cosmos-view {
 
 /* CLEAN screen (VIEW → Screen): the bare sky. The chord stays; the view button stays faint as the way back. */
 #cosmos-view.clean-screen #cosmos-hud, #cosmos-view.clean-screen #tooltip, #cosmos-view.clean-screen #cosmos-home-btn,
+#cosmos-view.clean-screen #cosmos-travel-btn, #cosmos-view.clean-screen #cosmos-travel-panel,
 #cosmos-view.clean-screen #cosmos-help-btn, #cosmos-view.clean-screen #cosmos-help-panel, #cosmos-view.clean-screen #cosmos-view-panel,
 #cosmos-view.clean-screen #lrc-div, #cosmos-view.clean-screen #cosmos-rail { display: none !important; }
 #cosmos-view.clean-screen #cosmos-view-btn { opacity: .18; }
