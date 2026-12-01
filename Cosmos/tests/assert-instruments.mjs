@@ -26,7 +26,7 @@ check('the dev-only classic palette exists but is NOT a production palette; the 
 check('every catalog instrument defines all three roles',
   INSTRUMENT_IDS.every(id => INSTRUMENT_ROLES.every(role => INSTRUMENTS[id].roles[role])));
 check('a label is available for a known and an unknown id (never throws)',
-  instrumentLabel('classic') === 'Classic' && instrumentLabel('bogus') === instrumentLabel(DEFAULT_INSTRUMENT));
+  instrumentLabel('classic') === 'Arcade' && instrumentLabel('glass') === 'Drops' && instrumentLabel('warm') === 'Brass' && instrumentLabel('bogus') === instrumentLabel(DEFAULT_INSTRUMENT));
 
 console.log('\n  Recipe lookup falls back safely');
 check('getRecipe returns the requested role, and an unknown id folds to the default',

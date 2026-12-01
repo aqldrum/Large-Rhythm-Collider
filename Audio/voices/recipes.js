@@ -20,6 +20,9 @@
 // note-only sounds below never reach its rail or its normalizer; everything else reads the full catalog
 // (getInstrument / NOTE_INSTRUMENT_IDS / normalizeNoteInstrumentId).
 
+// Ids are the STORED names (rail blobs, layers, compositions); labels are what the user reads. Renamed 2026-12-01, labels
+// only: classic → Arcade, glass → Drops, warm → Brass, glassbed → "Drops, Held". Comments here use the ids.
+
 // ── Recipe field reference ────────────────────────────────────────────────────────────────────────
 // component: {
 //   wave: 'sine' | 'triangle' | 'sawtooth' | 'square' | 'custom' — oscillator type ('custom' = a PeriodicWave)
@@ -54,7 +57,7 @@
 // selector exposes only the production instruments (see PRODUCTION_INSTRUMENT_IDS).
 const CLASSIC = Object.freeze({
   id: 'classic',
-  label: 'Classic',
+  label: 'Arcade',
   roles: Object.freeze({
     row: Object.freeze({
       components: Object.freeze([Object.freeze({ wave: 'triangle', ratio: 1, level: 1 })]),
@@ -94,7 +97,7 @@ const GLASS_NOISE = { level: 0.04, attack: 0.001, decay: 0.018 };
 const GLASS_LP = { type: 'lowpass', freq: 3200, Q: 0.7071 };
 const GLASS = deepFreeze({
   id: 'glass',
-  label: 'Glass',
+  label: 'Drops',
   roles: {
     row: {
       components: [{ wave: 'sine', ratio: 1, level: 1 }, { ...GLASS_BELL }],
@@ -145,7 +148,7 @@ const WARM_HP = { type: 'highpass', freq: 60, Q: -3.0103 };
 const WARM_LP = { type: 'lowpass', keyTrack: { harmonics: 6, minHz: 800, maxHz: 5000 }, Q: -3.0103 };
 const WARM = deepFreeze({
   id: 'warm',
-  label: 'Warm',
+  label: 'Brass',
   roles: {
     row: {
       components: [{ ...WARM_TONE }],
@@ -206,7 +209,7 @@ const CHUNK_SOUNDS = [
   // what every chunk-tunes part sounded on before there were sounds: a triangle, held
   { id: 'plain', label: 'Plain', roles: { note: note({ components: [{ wave: 'triangle', ratio: 1, level: 1 }], amp: held(0.012, 0.05) }) } },
   { id: 'pad', label: 'Plain Pad', roles: { note: note({ components: [{ wave: 'triangle', ratio: 1, level: 1 }], low: [{ wave: 'sine', ratio: 1, level: 1 }], amp: held(0.03, 0.14) }) } },
-  { id: 'glassbed', label: 'Glass, Held', roles: { note: { ...GLASS.roles.bed, amp: held(0.05, 0.2) } } },
+  { id: 'glassbed', label: 'Drops, Held', roles: { note: { ...GLASS.roles.bed, amp: held(0.05, 0.2) } } },
   // mallets: a bar's partials are not harmonics (a marimba's and a vibraphone's second is two octaves up, a
   // xylophone's a twelfth); the upper ones die first
   { id: 'marimba', label: 'Marimba', roles: { note: note({

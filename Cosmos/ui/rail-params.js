@@ -16,6 +16,10 @@
 // vocabulary they never chose. A unit change with an overlapping domain is exactly what this key is for.
 // v4 replaces the retired DENSITY/DWELL product state with the harmony-source, scale, and ROW 1/1 policy.
 export const RAIL_SCHEMA_VERSION = 4;
+// One-time moves of stored VALUES, inside a schema (no knob is discarded). A blob carries the number of moves it has been
+// through (`m`; absent = 0), so a choice made after a move sticks. 1 (2026-12-01): Drops became the page default, and every
+// blob stores every param, so a stored classic was almost always the old default rather than a pick — it moves to glass.
+export const RAIL_MIGRATION = 1;
 export const RAIL_STORAGE_KEY = 'lrc.cosmos.rail.v1';   // storage NAMESPACE (stable); the blob's `v` field gates schema
 
 // curve: how a normalized knob position [0,1] maps to the engine VALUE this module stores.
@@ -50,13 +54,13 @@ export const RAIL_PARAMS = Object.freeze({
   rowFundamental: { default: true, curve: 'bool', persist: true, group: 'advanced', label: 'ROW 1/1' },
   // Default ON — carries the `f54198c` lab entry default forward (see MODULATION_DEFAULT in cosmos-audio.js).
   modulation:  { default: true,                        curve: 'bool',   persist: true,                    group: 'advanced',  label: 'MODULATION' },
-  // VOICE — the synthesis palette (Cosmos/audio/instruments/). `classic` is today's bare oscillators, so it is the
-  // safe default: a returning listener (or an old v4 blob that predates this key) comes up with the entry
-  // sound unchanged. glass/warm are the production palettes. Persisted like the other musical choices; adding
-  // it needs NO schema bump because a stored blob simply lacks the key and falls back to this default.
+  // VOICE — the synthesis palette (Cosmos/audio/instruments/). Labels (2026-12-01): classic = Arcade,
+  // glass = Drops, warm = Brass; the ids are what is stored. Drops is the page default (a first visit, or an old v4
+  // blob that predates this key). The engine's own fallback for an unknown id stays classic. Persisted like the
+  // other musical choices; adding it needed NO schema bump because an older blob simply lacks the key.
   // (The temporary warm-v1 A/B pill was dropped 2026-09-27 once the new Warm was signed off; a stored
   // 'warm-v1' folds back to the default like any unknown choice.)
-  instrument:  { default: 'classic', curve: 'choice', choices: ['classic', 'glass', 'warm'], persist: true,  group: 'harmony',   label: 'VOICE' },
+  instrument:  { default: 'glass', curve: 'choice', choices: ['classic', 'glass', 'warm'], persist: true,  group: 'harmony',   label: 'VOICE' },
   // ── transient (entry always resets these; they never enter localStorage) ──
   mute:        { default: false,                       curve: 'bool',   persist: false,                   group: 'transport', label: 'MUTE' },
   hold:        { default: false,                       curve: 'bool',   persist: false,                   group: 'transport', label: 'HOLD' },
@@ -103,7 +107,9 @@ export function deserializeRail(raw) {
   if (!blob || blob.v !== RAIL_SCHEMA_VERSION || typeof blob.params !== 'object' || !blob.params) {
     return { params: {}, discarded: true, reason: 'schema' };
   }
-  return { params: blob.params, discarded: false, reason: 'ok' };
+  const params = { ...blob.params };
+  if (!(blob.m >= 1) && params.instrument === 'classic') params.instrument = 'glass';
+  return { params, discarded: false, reason: 'ok' };
 }
 
 function defaultStorage() {
@@ -168,7 +174,7 @@ export class RailParams {
   serialize() {
     const params = {};
     for (const [name, spec] of Object.entries(this.specs)) if (spec.persist) params[name] = this.state[name];
-    return JSON.stringify({ v: RAIL_SCHEMA_VERSION, params });
+    return JSON.stringify({ v: RAIL_SCHEMA_VERSION, m: RAIL_MIGRATION, params });
   }
 
   _notify(name, value, spec) { for (const fn of this.listeners) { try { fn(name, value, spec); } catch {} } }

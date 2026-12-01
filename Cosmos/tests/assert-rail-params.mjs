@@ -117,6 +117,22 @@ clampStore.setItem(KEY, JSON.stringify({ v: RAIL_SCHEMA_VERSION, params: { funda
 const clamped = new RailParams({ storage: clampStore });
 check('loaded values are re-clamped against the current spec', clamped.get('fundamental') === 1200 && clamped.get('richness') === 3 && clamped.get('harmonySource') === 'chord-walk');
 
+console.log('\n  VOICE: a Classic stored before Drops became the default moves over once');
+const voiceStore = makeStorage();
+const storeVoice = (instrument, m) => voiceStore.setItem(KEY, JSON.stringify({ v: RAIL_SCHEMA_VERSION, m, params: { instrument, mix: 0.3, fundamental: 700 } }));
+const loadRail = () => new RailParams({ storage: voiceStore });
+check('a new listener opens on glass (Drops)', new RailParams({ storage: makeStorage() }).get('instrument') === 'glass');
+storeVoice('classic');
+const moved = loadRail();
+check('a pre-move classic loads as glass, and its other knobs are kept',
+  moved.get('instrument') === 'glass' && moved.get('mix') === 0.3 && moved.get('fundamental') === 700);
+check('until something is saved, loading again gives the same answer', loadRail().get('instrument') === 'glass');
+moved.set('instrument', 'classic');
+check('classic (Arcade) picked after the move survives every later load',
+  loadRail().get('instrument') === 'classic' && JSON.parse(voiceStore.getItem(KEY)).m >= 1);
+storeVoice('warm');
+check('a stored warm (Brass) is left alone', loadRail().get('instrument') === 'warm');
+
 console.log('\n  reset');
 const r = new RailParams({ storage: makeStorage() });
 r.set('mix', 0.9); r.set('speed', 10); r.reset();
