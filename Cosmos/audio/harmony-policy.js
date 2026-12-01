@@ -4,6 +4,7 @@
 export const HARMONY_SOURCES = Object.freeze({
   CHORD_WALK: 'chord-walk',
   SCALE: 'scale',
+  CONDUCT: 'conduct',   // a chord played into the Conductor: never a rail choice, it overrides whichever of the two is set
 });
 
 export const DEFAULT_HARMONY_SOURCE = HARMONY_SOURCES.CHORD_WALK;
@@ -102,7 +103,7 @@ export function normalizeHarmonyPolicy({
   chordTargets = [0, 400, 700],
   toleranceCents = DEFAULT_HARMONY_TOLERANCE_CENTS,
 } = {}) {
-  const normalizedSource = source === HARMONY_SOURCES.SCALE ? HARMONY_SOURCES.SCALE : HARMONY_SOURCES.CHORD_WALK;
+  const normalizedSource = source === HARMONY_SOURCES.SCALE || source === HARMONY_SOURCES.CONDUCT ? source : HARMONY_SOURCES.CHORD_WALK;
   const scale = SCALE_POLICIES[scaleId] || SCALE_POLICIES[DEFAULT_SCALE_POLICY];
   const targets = normalizeCentTargets(normalizedSource === HARMONY_SOURCES.SCALE ? scale.targets : chordTargets);
   const requested = Math.max(0, Number.isFinite(+toleranceCents) ? +toleranceCents : DEFAULT_HARMONY_TOLERANCE_CENTS);
@@ -110,7 +111,7 @@ export function normalizeHarmonyPolicy({
   const targeted = normalizedSource === HARMONY_SOURCES.SCALE && scale.bedTargets;
   const tolerance = targeted ? Math.min(requested, scale.toleranceCents) : requested;
   return Object.freeze({
-    id: normalizedSource === HARMONY_SOURCES.SCALE ? scale.id : `chord-walk:${chordId}`,
+    id: normalizedSource === HARMONY_SOURCES.SCALE ? scale.id : `${normalizedSource}:${chordId}`,
     source: normalizedSource,
     scaleId: normalizedSource === HARMONY_SOURCES.SCALE ? scale.id : null,
     targets: Object.freeze(targets),
@@ -139,7 +140,9 @@ export function matchHarmonyTarget(toneCents, rootCents, policy) {
 export function bedTargetsForPolicy(policy) {
   if (policy?.bedTargets) return [...policy.bedTargets];
   const targets = policy?.targets || [];
-  if (policy?.source !== HARMONY_SOURCES.SCALE || targets.length <= 3) return [...targets];
+  // A played chord is voiced whole up to the vocabulary's widest (six notes); a played cluster wider than that is a scale.
+  const scaleLike = policy?.source === HARMONY_SOURCES.SCALE || (policy?.source === HARMONY_SOURCES.CONDUCT && targets.length > 6);
+  if (!scaleLike || targets.length <= 3) return [...targets];
   return [...new Set([0, 400, 700].map(guide => targets.reduce((best, target) =>
     Math.abs(signedCircularCentsDistance(target, guide)) < Math.abs(signedCircularCentsDistance(best, guide)) ? target : best,
   targets[0])))].sort((a, b) => a - b);

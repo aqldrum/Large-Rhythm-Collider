@@ -8,7 +8,7 @@
 //                    the field actually plays are just ratios. Name the root by the RATIO the loaded field
 //                    sounds at the chord's root degree, then the quality: "32/27 7♯5".
 // Roman numerals are gone on purpose: a modulation moves the root without playing it, so "IV" had no anchor.
-import { CHORDS, GAIN_CEILING_CENTS } from '../audio/sky-walk.js';
+import { CHORDS, CHORD_QUALITIES, GAIN_CEILING_CENTS } from '../audio/sky-walk.js';
 import { HARMONY_SOURCES } from '../audio/harmony-policy.js';
 
 // Degree 0 at fundamental 0 is ROOT_HZ = 220 Hz = A. Flats except F♯, the usual lead-sheet spelling.
@@ -48,6 +48,25 @@ export function dominantFraction(pools, degree) {
   return best;
 }
 
+const nameOfPc = pc => NOTE_NAMES[mod12(pc - 9)];
+/** a MIDI note's name and octave (60 = C4) */
+export const noteName = note => `${nameOfPc(note)}${Math.floor(note / 12) - 1}`;
+
+// A chord PLAYED into the Conductor, named by what was played (12EDO, so always by note, whatever MODULATION does): the
+// bass is tried as the root first, then the other notes as a slash chord. Anything the vocabulary lacks is its notes.
+export function conductLabel(pcs, bassPc) {
+  const set = [...new Set(pcs.map(mod12))];
+  for (const rootPc of [mod12(bassPc), ...set.filter(p => p !== mod12(bassPc)).sort((a, b) => mod12(a - bassPc) - mod12(b - bassPc))]) {
+    const intervals = set.map(p => mod12(p - rootPc)).sort((a, b) => a - b).join();
+    const found = CHORD_QUALITIES.find(q => [...q.intervals].sort((a, b) => a - b).join() === intervals);
+    if (!found) continue;
+    const root = nameOfPc(rootPc), quality = qualityText({ qualitySymbol: found.symbol }, false), slash = rootPc === mod12(bassPc) ? '' : `/${nameOfPc(bassPc)}`;
+    return { root, quality, detail: slash, text: [root, quality, slash].filter(Boolean).join(' ') };
+  }
+  const notes = [...set].sort((a, b) => mod12(a - bassPc) - mod12(b - bassPc)).map(nameOfPc).join(' ');
+  return { root: notes, quality: '', detail: '', text: notes };
+}
+
 // → { root, quality, detail, text } — `text` is the whole label (for aria + change detection); `quality` is caps,
 // with no leading space (the renderer sets the gap).
 //   chord           currentSkyChord(): { id, source, symbol }
@@ -56,6 +75,7 @@ export function dominantFraction(pools, degree) {
 //   rootCents / rootFraction  currentSkyRoot() — the solved root, used only when the field has no ratio
 //   pools           the audible stars' pools folded at that root (ratio mode only)
 export function chordLabel({ chord, modulationOn, fundamentalCents = 0, rootCents = 0, rootFraction = '1/1', pools = [] }) {
+  if (chord?.source === HARMONY_SOURCES.CONDUCT) return conductLabel(chord.pcs, chord.bassPc);
   const isScale = chord?.source === HARMONY_SOURCES.SCALE;
   const entry = isScale ? null : CHORDS[chord?.id];
   if (!isScale && !entry) return { root: '', quality: '', detail: '', text: '' };

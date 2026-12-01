@@ -679,8 +679,8 @@
         <div id="lrc-div">
             <div id="lrc-head" class="lrc-head">
                 <button id="lrc-panel-toggle" class="lrc-head-copy" type="button" aria-expanded="false" aria-controls="lrc-cockpit-body">
-                    <span class="lrc-div-mark">Rhythm</span>
-                    <span class="lrc-div-sub">select a node to inspect</span>
+                    <span class="lrc-div-mark">Conductor</span>
+                    <span class="lrc-div-sub">harmony off</span>
                 </button>
                 <button id="lrc-listen-btn" class="lrc-head-action lrc-listen-action" type="button" aria-label="Listen to selected rhythm" aria-pressed="false" title="Listen" disabled>
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -691,10 +691,7 @@
                 <button id="lrc-load-btn" class="lrc-head-action lrc-load-action" type="button" aria-label="Load selected rhythm into LRC" title="Load into LRC" disabled>LOAD</button>
             </div>
             <div id="lrc-cockpit-body" class="lrc-cockpit-body">
-                <div id="lrc-empty-state" class="lrc-empty-state">
-                    <span class="lrc-empty-orbit" aria-hidden="true"></span>
-                    <p>Select a star, web, or bloom node to inspect.</p>
-                </div>
+                <div id="lrc-empty-state" class="lrc-conductor"></div><!-- CONDUCTOR: built by Cosmos/ui/conductor-panel.js -->
                 <section id="lrc-rhythm-inspector" class="lrc-rhythm-inspector" hidden aria-live="polite">
                     <div class="lrc-plot-frame">
                         <canvas id="lrc-plot" width="672" height="184" aria-label="Selected rhythm linear spaces plot"></canvas>

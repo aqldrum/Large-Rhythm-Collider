@@ -19,6 +19,12 @@ import { binarySearch } from './engine/oracle-core.js';
 // Phase 0 generative-music instrument: a dedicated audio layer, fully separate from the site's playback
 // engine (see cosmos-audio.js header). Cosmos owns wiring the lead voice + its live spatialization.
 import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode, audioDietState, forceRootChange } from './audio/cosmos-audio.js';
+import { conductPlay, currentConduct, currentSolvedRoot, currentWalkPolicy, setConductHarmony, setConductShift } from './audio/cosmos-audio.js';
+import { createConductor } from './conduct/conductor.js';
+import { toneMask } from './conduct/onset-index.js';
+import { programFromIndex } from './conduct/index-program.js';
+import { planConductShift } from './conduct/conduct-modulation.js';
+import { createConductorPanel } from './ui/conductor-panel.js';
 // The RAIL owns the engine's user-facing state (rail-view.js mounts it; flight-boot restores it on entry).
 // Every parameter BOTH surfaces express — mute, mix, modulation, MIDI out — is written through railParams so
 // there is exactly one owner and the two surfaces cannot disagree. See the audio-lab section below.
@@ -1132,6 +1138,7 @@ export function ensureFlight(canvas, hudEl) {
     gridViewEl = document.getElementById('lrc-grid-view'); connectorViewEl = document.getElementById('lrc-connector-view');
     gridBodyEl = document.getElementById('lrc-grid-body'); connectorBodyEl = document.getElementById('lrc-connector-body');
     lrcMarkEl = lrcHeadEl?.querySelector('.lrc-div-mark');
+    if (lrcEmptyEl) conductorPanel = createConductorPanel({ host: lrcEmptyEl, conductor, onSub: text => { if (!lrcEmptyEl.hidden) setCardSub(text); } });
     rhythmTitleEl = document.getElementById('lrc-rhythm-title'); rhythmSubtitleEl = document.getElementById('lrc-rhythm-subtitle');
     rhythmStateEl = document.getElementById('lrc-rhythm-state');
     metricFundamentalEl = document.getElementById('lrc-metric-fundamental'); metricOnsetsEl = document.getElementById('lrc-metric-onsets');
@@ -1243,7 +1250,7 @@ export function ensureFlight(canvas, hudEl) {
   pool = new SolverWorkerPool(new URL('./workers/abundance-worker.js?v=10', import.meta.url), poolSize);
   rootCompiler = new ProgramWorkerPool(new URL('./workers/sky-root-worker.js', import.meta.url));
   rootSolvePending = false;
-  rowCompiler = new ProgramWorkerPool(new URL('./workers/cull2-program-worker.js?v=2', import.meta.url), { size: ROW_COMPILE_WORKERS });
+  rowCompiler = new ProgramWorkerPool(new URL('./workers/cull2-program-worker.js?v=3', import.meta.url), { size: ROW_COMPILE_WORKERS });
   rowGeneration = 0; rowSelectionKey = ''; rowActiveIds = new Set(); rowPrewarmIds = new Set();
   fieldMembershipDirty = true; fieldMembershipAt = -Infinity;   // a fresh session always does a full pass first
   bedMembershipAt = -Infinity; bedRootKey = -1;
@@ -1353,6 +1360,7 @@ export function ensureFlight(canvas, hudEl) {
 // intentionally kept (see `bound`) so re-entering is cheap and never double-binds.
 export function stopFlight() {
   if (!started && !pool) return;
+  conductor.setHarmony(false);   // the Conductor never outlives the flight: ports closed, no chord held
   started = false;
   if (pool) { pool.terminate(); pool = null; }   // kill workers, timers, and queued jobs — no lingering solve
   if (rowCompiler) { rowCompiler.terminate(); rowCompiler = null; }
@@ -1642,7 +1650,7 @@ function updateTooltip() {
 // RHYTHM (bloom node) keeps the rich inspector; GRID (star) and CONNECTOR (Web) are lighter modes rendered
 // here into their own body, wearing the same card chrome. null returns the card to its empty state.
 // Stars re-read the live zone (abundance/state update as they solve); nodes are static snapshots.
-const CARD_MARKS = { empty: 'Rhythm', rhythm: 'Rhythm', grid: 'Grid', connector: 'Connector' };
+const CARD_MARKS = { empty: 'Conductor', rhythm: 'Rhythm', grid: 'Grid', connector: 'Connector' };
 
 // Flip the card between modes: reveal the matching body section, relabel the header identity word, and hide
 // the rhythm-only Listen/Load actions outside rhythm mode. `accent` tints the mark (a Web's own colour).
@@ -1852,7 +1860,7 @@ function resetRhythmInspector() {
   if (scaleFundamentalEl) scaleFundamentalEl.textContent = 'Fundamental —';
   renderCockpitLayerControls();
   setCardMode('empty');
-  const sub = lrcHeadEl?.querySelector('.lrc-div-sub'); if (sub) sub.textContent = 'select a node to inspect';
+  conductorPanel?.refresh();   // the empty card is the Conductor; its sub line says what it is doing
   if (lrcDivEl) lrcDivEl.classList.remove('open');
   lrcPanelToggleEl?.setAttribute('aria-expanded', 'false');
   updateRhythmActionState();
@@ -2053,12 +2061,67 @@ function changeAudioMode(mode) {
 
 const _compileErrSeen = new Set();   // TEMP DEBUG (2.4 worker-err flood) — dedup so a flood collapses to a few lines
 
+// ══ CONDUCTOR (2026-12-01; Cosmos/docs/COSMOS_CONDUCTOR_PLAN_2026-12-01.md) ═══════════════════════════════════════
+// HARMONY: a chord played over MIDI overrides the walk / scale. Each star near the player gets a chord-independent onset
+// index (built once, off-thread), and a chord's row program is assembled from it here: a millisecond or two for the whole
+// field, where a recompile is 50–650. Off, nothing below runs and no index is kept.
+const CONDUCT_SHIFT_MIN_MS = 1000;
+let conductShiftKey = '', conductShiftAt = -Infinity, conductorPanel = null;
+const conductor = createConductor({
+  hooks: {
+    harmony: on => {
+      setConductHarmony(on);
+      conductShiftKey = '';
+      if (!on && cosmos) for (const z of cosmos.zones.values()) if (z._rowAudio) z._rowAudio.index = z._rowAudio.indexError = null;
+      markFieldDirty();
+    },
+    play: chord => { if (conductPlay(chord)) markFieldDirty(); },
+  },
+  sendingTo: () => midiOutState().port || null,
+});
+
+function requestOnsetIndex({ z, distance }, validRequestKeys) {
+  const state = z._rowAudio;
+  if (state.index || state.indexError) return;
+  const key = `index:${z.grid}`;
+  validRequestKeys.add(key);
+  if (state.indexPending) return;
+  state.indexPending = true;
+  rowCompiler.request({ op: 'index', grid: z.grid, ratioOwners: z.ratioOwners }, { key, priority: distance }).then(reply => {
+    state.indexPending = false;
+    if (!started || !cosmos || cosmos.zones.get(z.grid) !== z || z._rowAudio !== state || !conductor.harmony) return;
+    if (reply.cancelled) { markSoftMembershipDirty(); return; }   // a chord change cleared the queue: ask again
+    state.index = reply.result;
+    markSoftMembershipDirty();
+  }).catch(error => { state.indexPending = false; state.indexError = error.message; console.warn('[cosmos onset index]', z.grid, error.message); markSoftMembershipDirty(); });
+}
+
+// A played note no sounding star can say here (thin places): glide the sky to where more of the chord is, if MODULATION
+// allows it. Asked once for each chord and star set, and only with every sounding star's index in hand.
+function planConductModulation(active, selectionKey, nowMs) {
+  const { active: on, chord, fundamentalCents, modulationCents } = currentConduct();
+  if (!on || !railParams.get('modulation') || nowMs - conductShiftAt < CONDUCT_SHIFT_MIN_MS) return;
+  if (!active.length || active.some(c => !c.z._rowAudio?.index)) return;
+  const key = `${selectionKey}|${active.map(c => c.id).sort((a, b) => a - b).join()}`;
+  if (key === conductShiftKey) return;
+  conductShiftKey = key; conductShiftAt = nowMs;
+  const plan = planConductShift({ stars: active.map(c => [...new Set(c.z._rowAudio.index.tones.map(t => t.cents))]), pcs: chord.pcs, fundamentalCents, modulationCents });
+  if (plan && setConductShift(plan.modulationCents)) markFieldDirty();
+}
+
 function requestRowProgram(candidate, root, policy, selectionKey, validRequestKeys) {
   const { z, distance } = candidate;
   if (!rowCompiler) return;
   if (!z._rowAudio) z._rowAudio = { program: null, programSelectionKey: '', requestKey: '', state: 'ownership-ready', compileMs: 0 };
   const state = z._rowAudio;
+  if (conductor.harmony) requestOnsetIndex(candidate, validRequestKeys);
   if (state.programSelectionKey === selectionKey) return;
+  if (currentConduct().active && !state.indexError) {
+    if (!state.index) return;   // coming; until then the star's old program plays on
+    state.program = programFromIndex(state.index, toneMask(state.index, root.cents, policy), { selectionKey, generation: rowGeneration });
+    state.programSelectionKey = selectionKey; state.requestKey = ''; state.state = 'program-ready';
+    return;
+  }
   const requestKey = `${rowGeneration}:${z.grid}:${selectionKey}`;
   validRequestKeys.add(requestKey);
   if (state.requestKey === requestKey && state.state === 'program-compiling') return;
@@ -2191,13 +2254,13 @@ function updateGridRowField(membershipPositions, posePositions, basis, translate
   fieldMembershipDirty = false;
   fieldSoftDirty = false;
   fieldMembershipAt = nowMs;
-  const candidates = [];
+  const candidates = [], conducting = currentConduct().active;
   for (const [grid, resting] of membershipPositions) {
     const z = cosmos.zones.get(grid);
     if (!cachedAudioCompileEligibility(z).eligible) continue;
     const position = posePositions.get(grid); if (!position) continue;
     const distance = Math.hypot(resting[0], resting[1], resting[2]);
-    candidates.push({ id: grid, z, position, distance, ready: !!z._rowAudio?.program });
+    candidates.push({ id: grid, z, position, distance, ready: !!z._rowAudio?.program || (conducting && !!z._rowAudio?.index) });
   }
   // ONE distance sort yields both prewarm and active. The active set used to be re-selected after
   // requestRowProgram with a re-read `candidate.ready`, but requestRowProgram only writes
@@ -2214,6 +2277,7 @@ function updateGridRowField(membershipPositions, posePositions, basis, translate
   rowCompiler?.cancelQueuedExcept(validRequestKeys);
 
   rowActiveIds = new Set(selection.active.map(candidate => candidate.id));
+  if (conducting) planConductModulation(selection.active, selectionKey, nowMs);
   setGridSpatialField(selection.active.map(candidate => ({
     id: candidate.id,
     program: candidate.z._rowAudio.program,
@@ -2921,7 +2985,7 @@ function loop() {
   }
   const settled = settleSinceSecond !== null && (skyNow - settleSinceSecond) >= SETTLE_SECONDS;
   if (settled) rootPolicyWasSettled = true;
-  const rootHarmonyPolicy = currentHarmonyPolicy();
+  const rootHarmonyPolicy = currentWalkPolicy();   // the walk's own frame: a played chord never re-solves the sky's root
   // Invalidate the root solve on a harmony FRAME change (source/scale), NOT on a chord-walk advance — the
   // starfield's implied key center doesn't change just because the walk stepped to the next chord. Keying
   // on the per-chord definition key used to bump the epoch (and force a solveRoots) every chord AND stamp a
@@ -2952,7 +3016,7 @@ function loop() {
       if (tones.length) rootField.push({ tones, weight: distGain(d) });
     }
     const rootScoreOptions = { targetsCents: rootHarmonyPolicy.targets, toleranceCents: rootHarmonyPolicy.toleranceCents };
-    const currentRoot = currentSkyRoot();
+    const currentRoot = currentSolvedRoot();
     const compiler = rootCompiler, proposalEpoch = rootGeographyEpoch;
     rootSolvePending = true;
     compiler.request({
@@ -2964,9 +3028,9 @@ function loop() {
       // A solve may outlive movement, a policy edit, or an intervening modulation. Never apply a
       // ladder (or incumbent score) gathered under a different context, including exit/re-entry.
       if (proposalEpoch !== rootGeographyEpoch || !rootPolicyWasSettled ||
-          rootHarmonyPolicyKey !== rootPolicyStableKey(currentHarmonyPolicy()) ||
+          rootHarmonyPolicyKey !== rootPolicyStableKey(currentWalkPolicy()) ||
           rootFundamentalPolicy !== railParams.get('rowFundamental') ||
-          currentRoot.rootKey !== currentSkyRoot().rootKey) {
+          currentRoot.rootKey !== currentSolvedRoot().rootKey) {
         lastRootResolveSecond = -Infinity;
         return;
       }

@@ -259,6 +259,7 @@ export class SpatialGridRowPlayer {
     this.panningWaitSince = null;                   // when the migration started waiting for a quiet star
     this.voiceBudget = MAX_ROW_OSC;                 // live: setActiveStarLimit
     this.parked = false;                            // live: setParked
+    this.switchTicks = ROW_SWITCH_TICKS;            // program swaps land on multiples of this (setSwitchTicks)
     this.enabled = false;
     this.rowFundamental = true;
     this.stars = new Map();
@@ -394,6 +395,11 @@ export class SpatialGridRowPlayer {
     if (this.roomWired.send && !this.reverbRoute && now >= this.roomUnwireAt.send) this._unwireRoom('send');
   }
 
+  // The Conductor swaps on the next whole tick: at a slow SPEED sixteen ticks is a quarter second behind the hands.
+  setSwitchTicks(ticks) {
+    this.switchTicks = Math.max(1, Math.round(Number(ticks)) || ROW_SWITCH_TICKS);
+  }
+
   setRowFundamental(enabled) {
     this.rowFundamental = enabled !== false;
     return this.rowFundamental;
@@ -525,7 +531,7 @@ export class SpatialGridRowPlayer {
       this._applyPose(star, item, now);
       const installedKey = star.currentDeck?.program.programKey;
       if (item.program && item.program.programKey !== installedKey && item.program.programKey !== star.pending?.program.programKey) {
-        const boundaryTick = Math.ceil((absoluteTick + 1e-7) / ROW_SWITCH_TICKS) * ROW_SWITCH_TICKS;
+        const boundaryTick = Math.ceil((absoluteTick + 1e-7) / this.switchTicks) * this.switchTicks;
         star.pending = { program: item.program, boundaryTick };
       }
     }

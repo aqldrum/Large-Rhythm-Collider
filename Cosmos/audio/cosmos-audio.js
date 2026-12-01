@@ -11,7 +11,8 @@ import { CHORDS, START_CHORD_ID, chooseNextChord, candidateCosts, pushTabu, chor
   RICHNESS_LEVELS, RICHNESS_LEVEL_MIN, RICHNESS_LEVEL_MAX, maxCardinalityForRichness } from './sky-walk.js';
 import { normalizeRootLadder, resetPhraseTracker, observePhraseBoundary, pushRecentRoot,
   classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary, decideForcedRoot } from './sky-modulation.js';
-import { AUDIO_MODES, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
+import { AUDIO_MODES, ROW_SWITCH_TICKS, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
+import { conductFrame } from '../conduct/chord-collector.js';
 import { ROOM_FADE_TC, ROOM_UNWIRE_MARGIN, SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
   DEFAULT_HARMONY_SOURCE, DEFAULT_HARMONY_TOLERANCE_CENTS, DEFAULT_SCALE_POLICY,
@@ -316,6 +317,12 @@ let currentField = [];            // last setField() items — also the input to
 // boundary; all later changes use the live normalized geography/exhaustion policy. rootKey is an opaque
 // cache version (not cents — floats and revisits make poor cache keys).
 let skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }, rootKeyCounter = 0;
+// ── CONDUCTOR (2026-12-01): a chord played in over MIDI overrides the walk / scale until it is switched off ──
+let conductOn = false, conductChord = null;      // conductChord: chord-collector's { pcs, bassPc, notes, … }, latched
+let bedPoolRootKey = null;                       // the root the bed's pools were last folded at
+let conductShift = null;                         // cents the sky is modulated to while conducting (null = wherever it was)
+let conductFund = 0, conductFundAt = -Infinity;  // PITCH as the frame reads it, settled (a knob drag must not re-pick every tone per step)
+const CONDUCT_FUND_SETTLE = 0.15;
 let lastRootLadder = [];           // most recent solve's full ladder, kept for the debug overlay (survives consumption)
 let rootEstablished = false;
 let rootPhraseTracker = null;
@@ -502,8 +509,9 @@ export function initAudio() {
   skyChordId = START_CHORD_ID; skyTabu = pushTabu([], skyChordId, TABU_K); skyStep = -1; lastSyncedChordId = null;
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
   skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }; rootKeyCounter = 0; lastRootLadder = [];
+  conductOn = false; conductChord = null; conductShift = null; conductFund = 0; conductFundAt = -Infinity;
   rootEstablished = false;
-  rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentHarmonyPolicy().id, skyTabu);
+  rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id, skyTabu);
   recentSkyRoots = []; lastRootPolicyProposal = null; rootPolicyContext = { settled: false, currentEpoch: 0 }; lastRootDecision = null;
   bedStars = new Map(); bedOscCount = 0; bedLiveOscCount = 0; currentField = [];
   transportStart = audioCtx.currentTime;   // grid and lead clocks share an origin, then preserve phase independently
@@ -865,7 +873,7 @@ export function setHarmonySource(source) {
   if (next === harmonySource) return harmonySource;
   harmonySource = next;
   resetHarmonyDecisionBaseline();
-  rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentHarmonyPolicy().id,
+  rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id,
     harmonySource === HARMONY_SOURCES.CHORD_WALK ? skyTabu : []);
   return harmonySource;
 }
@@ -876,7 +884,7 @@ export function setHarmonyScale(scaleId) {
   harmonyScale = next;
   if (harmonySource === HARMONY_SOURCES.SCALE) {
     resetHarmonyDecisionBaseline();
-    rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentHarmonyPolicy().id, []);
+    rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id, []);
   }
   return harmonyScale;
 }
@@ -931,9 +939,14 @@ function glideDetune(source, glideRecord, target, setLast) {
   cosmosMidi?.retune(elapsed => totalDetuneCentsAt(now + elapsed), seconds);
 }
 
+// Where the modulation bus is headed: the played chord's shift if the Conductor asked for one, else the solved root's.
+function modulationTargetCents() {
+  if (conducting() && conductShift !== null) return modulationOn ? conductShift : 0;
+  return modulationCentsFor(skyRoot.cents, modulationOn);
+}
 function applyRootModulation() {
   if (!audioCtx || !modulationOffset) return;
-  const target = modulationCentsFor(skyRoot.cents, modulationOn);
+  const target = modulationTargetCents();
   glideDetune(modulationOffset, { current: modulationGlide, set: g => { modulationGlide = g; } },
     target, v => { lastModulationCents = v; });
 }
@@ -981,6 +994,7 @@ export function currentModulation() {
 export function setFundamentalOffset(cents) {
   const n = Number(cents);
   lastFundamentalCents = Math.max(-FUNDAMENTAL_OFFSET_MAX_CENTS, Math.min(FUNDAMENTAL_OFFSET_MAX_CENTS, Number.isFinite(n) ? n : 0));
+  conductFundAt = audioCtx ? audioCtx.currentTime : -Infinity;
   applyFundamentalGlide();
   return lastFundamentalCents;
 }
@@ -1173,10 +1187,11 @@ function ensureLeadMask(force) {
   if (!lead) { leadMask = null; leadMaskChordId = -1; leadMaskRootKey = -1; return; }
   const policy = currentHarmonyPolicy();
   const policyKey = harmonyPolicyDefinitionKey(policy);
-  if (!force && leadMaskChordId === policyKey && leadMaskRootKey === skyRoot.rootKey) return;
-  leadMask = classifyLeadHarmony(lead.notes, skyRoot.cents, policy).mask;
+  const root = effectiveRoot();
+  if (!force && leadMaskChordId === policyKey && leadMaskRootKey === root.rootKey) return;
+  leadMask = classifyLeadHarmony(lead.notes, root.cents, policy).mask;
   leadMaskChordId = policyKey;
-  leadMaskRootKey = skyRoot.rootKey;
+  leadMaskRootKey = root.rootKey;
   // Scale Selection on the main engine releases a held legato voice as soon as its pitch is deselected.
   // Do the same when the live Cosmos harmony (or ROW 1/1 policy) changes, so a formerly valid sustained
   // tone cannot hang under the new chord while its layer waits for another eligible attack.
@@ -1229,7 +1244,7 @@ const currentChordTargets = () => currentChordSemitones().map(degree => degree *
 // setter hooks. Returning the same frozen instance while stable is what lets harmonyPolicyDefinitionKey's
 // identity cache (harmony-policy.js) collapse the per-tick/per-frame selection-key normalize too.
 let _harmonyPolicyCache = null, _harmonyPolicyCacheKey = null;
-export function currentHarmonyPolicy() {
+export function currentWalkPolicy() {
   const key = `${harmonySource}|${harmonyScale}|${skyChordId}`;
   if (key !== _harmonyPolicyCacheKey) {
     _harmonyPolicyCacheKey = key;
@@ -1242,6 +1257,69 @@ export function currentHarmonyPolicy() {
     });
   }
   return _harmonyPolicyCache;
+}
+
+// What the sky tunes to NOW: the played chord while the Conductor holds one, else the walk / scale. The walk's own state
+// (and the root solved for it) goes on underneath, so letting go returns to where it was.
+let _conductPolicyCache = null, _conductPolicyCacheKey = null;
+export function currentHarmonyPolicy() {
+  if (!conducting()) return currentWalkPolicy();
+  const { targets } = conductFrame(conductChord, 0), key = `${conductChord.bassPc}:${conductChord.pcs.join('.')}`;
+  if (key !== _conductPolicyCacheKey) {
+    _conductPolicyCacheKey = key;
+    _conductPolicyCache = normalizeHarmonyPolicy({ source: HARMONY_SOURCES.CONDUCT, chordId: key, chordTargets: targets, toleranceCents: DEFAULT_HARMONY_TOLERANCE_CENTS });
+  }
+  return _conductPolicyCache;
+}
+
+const conducting = () => conductOn && !!conductChord;
+
+// PITCH as the frame reads it: the knob's value once it has rested, so a drag re-picks the sky's tones once, not per step.
+function conductFundamentalCents() {
+  if (conductFund !== lastFundamentalCents && (!audioCtx || audioCtx.currentTime - conductFundAt >= CONDUCT_FUND_SETTLE)) conductFund = lastFundamentalCents;
+  return conductFund;
+}
+
+// The root everything harmonic is measured from: the played bass, placed in the sky's own cents so that what SOUNDS
+// (tone + PITCH + MODULATION) is 12EDO at A = 220 Hz. The sky is not retuned for it. Otherwise the solved sky root.
+let _conductRootCache = null;
+function effectiveRoot() {
+  if (!conducting()) return skyRoot;
+  const { rootCents } = conductFrame(conductChord, conductFundamentalCents() + modulationTargetCents());
+  if (_conductRootCache?.cents !== rootCents) _conductRootCache = { fraction: null, cents: rootCents, rootKey: `conduct:${rootCents.toFixed(4)}` };
+  return _conductRootCache;
+}
+
+// HARMONY on / off. On, nothing changes until a chord arrives. Off, the walk resumes from now and the sky glides home.
+export function setConductHarmony(on) {
+  const was = conducting();
+  conductOn = !!on;
+  if (!conductOn) {
+    conductChord = null; conductShift = null;
+    gridRowPlayer?.setSwitchTicks(ROW_SWITCH_TICKS);
+    if (was) { resetHarmonyDecisionBaseline(); applyRootModulation(); }
+  }
+  return conductOn;
+}
+// A chord from the collector. Takes effect now: the bed at the next scheduler tick, the rows at the next whole tick.
+export function conductPlay(chord) {
+  if (!conductOn || !chord?.pcs?.length) return false;
+  if (!conducting()) { conductFund = lastFundamentalCents; conductShift = null; }
+  conductChord = chord;
+  gridRowPlayer?.setSwitchTicks(1);
+  return true;
+}
+// The sky's modulation while conducting (flight-view asks for one only when a played note is missing here; see
+// conduct/conduct-modulation.js). Honoured only with MODULATION on.
+export function setConductShift(cents) {
+  if (!conducting() || !Number.isFinite(cents)) return false;
+  conductShift = cents;
+  applyRootModulation();
+  return true;
+}
+/** → { on, active, chord, offsetCents: the detune the frame allows for } */
+export function currentConduct() {
+  return { on: conductOn, active: conducting(), chord: conductChord, fundamentalCents: conductFundamentalCents(), modulationCents: modulationTargetCents() };
 }
 
 export function currentHarmonyState() {
@@ -1471,6 +1549,9 @@ export function voiceToneChanged(voiceFraction, pool, degree) {
 // recreate it — the overlapping release+attack IS the crossfade (should sound like weather, not a
 // cut), never an immediate cut.
 function syncBedDegrees(now) {
+  // A played chord moves the frame every time, and the pools are folded to it by flight's next frame. Voicing the new
+  // chord against the old fold would strike every note twice (heard plainly over MIDI out), so wait that frame.
+  if (conducting() && bedPoolRootKey !== effectiveRoot().rootKey) return;
   const policy = currentHarmonyPolicy();
   const policyKey = harmonyPolicyDefinitionKey(policy);
   const chordChanged = lastSyncedChordId !== policyKey;
@@ -1481,7 +1562,7 @@ function syncBedDegrees(now) {
   }
   for (const bs of bedStars.values()) {
     if (!bs.pool) continue;
-    const desired = new Set(bedDegreesForPolicy(policy, skyRoot.cents, bs.pool));
+    const desired = new Set(bedDegreesForPolicy(policy, effectiveRoot().cents, bs.pool));
     for (const v of [...bs.oscMap.values()]) {
       if (!desired.has(v.degree)) { releaseVoice(bs, v, now, false); continue; }
       if (voiceToneChanged(v.fraction, bs.pool, v.degree)) releaseVoice(bs, v, now, false);
@@ -1540,7 +1621,7 @@ function chordExposure(nowSeconds) {
   // The row player's ledger, matched directly to octave-relative cent targets around the live root.
   const since = audioEpoch + chordStartedAt;
   for (const tone of gridRowPlayer?.soundedSince(since) || []) {
-    const match = ownerHarmonyMatch(tone.cents, skyRoot.cents, policy);
+    const match = ownerHarmonyMatch(tone.cents, effectiveRoot().cents, policy);
     if (match?.selected && requiredTargets.includes(match.targetCents)) sounded.add(match.targetCents);
   }
   const missing = requiredTargets.filter(target => !sounded.has(target));
@@ -1617,6 +1698,7 @@ function stepSkyWalk(seconds) {
   const exposure = chordExposure(seconds);
   lastChordExposure = exposure;
   if (harmonyHold) return;
+  if (conducting()) return;   // a played chord holds the walk where it is
   if (!shouldAdvanceChord({ complete: exposure.complete, heldSeconds: exposure.heldSeconds, targetSeconds, maxSeconds: escapeSeconds, atBoundary })) return;
   lastChordSeconds = seconds - chordStartedAt;
   chordStartedAt = seconds;
@@ -1626,7 +1708,7 @@ function stepSkyWalk(seconds) {
       { lambdaField: LAMBDA_FIELD, richness: EXTENSION_INCENTIVE, maxCardinality: maxCardinalityForRichness(richnessLevel), perDegree: perDegreeSupport(audibleStars) });
     skyChordId = next.id; pushTabu(skyTabu, skyChordId, TABU_K);
   }
-  const boundaryPolicy = currentHarmonyPolicy();
+  const boundaryPolicy = currentWalkPolicy();
   rootPhraseTracker = observePhraseBoundary(rootPhraseTracker,
     { rootKey: skyRoot.rootKey, chordId: boundaryPolicy.id, tabu: harmonySource === HARMONY_SOURCES.CHORD_WALK ? skyTabu : [] }).tracker;
   applyRootPolicyAtBoundary();   // sole live root authority; atomic after chord+tabu advance
@@ -1649,7 +1731,7 @@ export function setRootPolicyContext({ settled = false, geographyEpoch = 0 } = {
 
 function rootPolicyComputation() {
   if (!lastRootPolicyProposal?.ladder?.length || !lastRootPolicyProposal.incumbent) return null;
-  const harmonyPolicy = currentHarmonyPolicy();
+  const harmonyPolicy = currentWalkPolicy();
   // Guard against applying a proposal solved under a DIFFERENT harmony frame (source/scale switch) — but a
   // normal chord-walk advance is NOT such a change, so key on the stable frame, not the per-chord definition key.
   if (lastRootPolicyProposal.policyKey && lastRootPolicyProposal.policyKey !== rootPolicyStableKey(harmonyPolicy)) return null;
@@ -1687,9 +1769,10 @@ function applyRootPolicyAtBoundary() {
 // listener's own. Refuses — null — with no ladder solved under the current harmony frame, or when
 // the ladder holds nothing but the current root.
 export function forceRootChange() {
+  if (conducting()) return null;   // the frame is the chord being played
   const computation = rootPolicyComputation();
   if (!computation) return null;
-  const policy = currentHarmonyPolicy();
+  const policy = currentWalkPolicy();
   const decision = decideForcedRoot(computation.normalized, {
     chordDegrees: policy.targets.filter(target => target % 100 === 0).map(target => target / 100),
     harmonyTargets: policy.targets, recentRoots: recentSkyRoots, tuningStrength: LAMBDA_FIELD,
@@ -1717,7 +1800,7 @@ function commitRootDecision(decision, normalized) {
   }
 
   rootEstablished = true;
-  const harmonyPolicy = currentHarmonyPolicy();
+  const harmonyPolicy = currentWalkPolicy();
   rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, harmonyPolicy.id,
     harmonySource === HARMONY_SOURCES.CHORD_WALK ? skyTabu : []);
   lastRootDecision = {
@@ -1816,9 +1899,11 @@ function rootPolicyDebugSnapshot() {
 // rootKey is an opaque version counter zones use to invalidate their re-folded z.skyPoolAt cache —
 // NOT the cents value (a bad cache key: floats, and a future modulation hop could revisit the same
 // cents exactly). ROOT_HZ(220) · 2^(cents/1200) is the effective root frequency — 1/1 itself never moves.
+// While the Conductor holds a chord this is ITS frame (fraction null); currentSolvedRoot is always the sky's own.
 export function currentSkyRoot() {
-  return { ...skyRoot };
+  return { ...effectiveRoot() };
 }
+export function currentSolvedRoot() { return { ...skyRoot }; }
 
 // Pure read of the GRID clock — the unit row programs and the lead are scheduled in. 0 before the
 // transport starts. Rate-dependent by design: it is what makes a grid cycle scale with playback speed.
@@ -1836,6 +1921,10 @@ export function currentSkySeconds() {
 // → { symbol, semitones } — the sky's current chord, for the cockpit readout (M4) and lead masking.
 export function currentSkyChord() {
   const policy = currentHarmonyPolicy();
+  if (policy.source === HARMONY_SOURCES.CONDUCT) {
+    return { symbol: '', id: policy.id, semitones: policy.targets.map(target => target / 100), targets: [...policy.targets], source: policy.source,
+      pcs: [...conductChord.pcs], bassPc: conductChord.bassPc };
+  }
   if (policy.source === HARMONY_SOURCES.SCALE) {
     return { symbol: SCALE_POLICIES[policy.scaleId].label, id: policy.id, semitones: policy.targets.map(target => target / 100), targets: [...policy.targets], source: policy.source,
       ...(policy.ratios ? { ratios: [...policy.ratios] } : {}) };
@@ -1919,7 +2008,7 @@ export function debugSkyState() {
 export function setField(items) {
   if (!audioCtx) return;
   const now = audioCtx.currentTime;
-  currentField = items;
+  currentField = items; bedPoolRootKey = effectiveRoot().rootKey;
   // Both engines stay warm at every mix position — bedGain controls audibility, not star presence.
   const seen = new Set();
   for (const item of items) {
@@ -2031,6 +2120,7 @@ export function stopAudio() {
   skyChordId = START_CHORD_ID; skyTabu = null; skyStep = -1; lastSyncedChordId = null;
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
   skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }; rootKeyCounter = 0; lastRootLadder = [];
+  conductOn = false; conductChord = null; conductShift = null; conductFund = 0; conductFundAt = -Infinity;
   rootEstablished = false; rootPhraseTracker = null; recentSkyRoots = []; lastRootPolicyProposal = null;
   rootPolicyContext = { settled: false, currentEpoch: 0 }; lastRootDecision = null;
   lead = null; schedIdx = 0; schedCycle = 0; transportStart = null; leadTransportStart = null; audioEpoch = null;

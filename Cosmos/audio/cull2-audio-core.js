@@ -22,7 +22,7 @@ const foldOctave = ratio => {
   return folded;
 };
 
-function compositeTape(rawLayers) {
+export function compositeTape(rawLayers) {
   const layers = normalizeLayers(rawLayers);
   const grid = lcmAll(layers);
   const ownersAt = new Map();
@@ -77,7 +77,7 @@ function compositeTape(rawLayers) {
 // Exact section ranges used by Pathways._applyCull2:
 //   ground [0, first connector), then each [connector i, connector i+1), while the final
 //   wrap connector remains structural/kept. A connector is an event whose TARGET node is coincident.
-function applyCull2(events) {
+export function applyCull2(events) {
   const baseKeep = new Array(events.length).fill(true);
   const connectorIndices = events.filter(e => e.nextIsCoincident).map(e => e.index);
   const sections = [];

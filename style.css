@@ -3919,11 +3919,30 @@ body.cosmos-active #cosmos-view {
 .lrc-load-action:hover:not(:disabled), .lrc-load-action.loaded { border-color: var(--hud-accent); background: rgba(0,255,136,.26); color: #fff; }
 #lrc-div .lrc-cockpit-body { display: none; max-height: calc(100vh - 86px); overflow-y: auto; scrollbar-width: thin; }
 #lrc-div.open .lrc-cockpit-body { display: block; }
-.lrc-empty-state { padding: 28px 26px 30px; text-align: center; color: var(--dim); font: 11px/1.55 var(--sans); }
-.lrc-empty-state p { max-width: 220px; margin: 12px auto 0; }
-.lrc-empty-orbit { display: block; width: 34px; height: 34px; margin: 0 auto; border: 1px solid rgba(255,255,255,.2); border-radius: 50%; position: relative; }
-.lrc-empty-orbit::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: var(--hud-accent); box-shadow: 0 0 8px rgba(0,255,136,.55); }
-.lrc-rhythm-inspector[hidden], .lrc-empty-state[hidden], .lrc-mode-view[hidden] { display: none !important; }
+/* CONDUCTOR — the card with nothing selected (Cosmos/ui/conductor-panel.js). */
+.lrc-conductor { padding: 14px 14px 13px; font: 11px/1.45 var(--sans); color: var(--hud-text-muted); }
+.conduct-toggle {
+    display: flex; align-items: center; justify-content: space-between; width: 100%; height: 32px; padding: 0 11px; box-sizing: border-box;
+    border: 1px solid var(--hud-border); border-radius: 4px; background: rgba(255,255,255,.04); color: var(--hud-text);
+    font: 600 10px var(--sans); letter-spacing: 1.1px; text-transform: uppercase; cursor: pointer;
+    transition: border-color var(--transition-speed), background var(--transition-speed), color var(--transition-speed);
+}
+.conduct-toggle:hover:not(:disabled) { border-color: var(--hud-accent); }
+.conduct-toggle:focus-visible, .conduct-input select:focus-visible { outline: 1px solid var(--hud-accent); outline-offset: 2px; }
+.conduct-toggle:disabled { cursor: default; opacity: .6; }
+.conduct-toggle.on { border-color: var(--hud-accent); background: rgba(0,255,136,.14); color: var(--known); }
+.conduct-state { font-weight: 600; color: var(--dim); }
+.conduct-toggle.on .conduct-state { color: inherit; }
+.conduct-chord { margin: 14px 0 0; font: 400 22px/1.2 var(--sans); color: var(--ink); }
+.conduct-line { margin: 9px 0 0; }
+.conduct-chord:not([hidden]) + .conduct-line { margin-top: 2px; font: 10px/1.5 var(--mono); }
+.conduct-line.warn { color: #ff9a8e; }
+.conduct-input { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.conduct-input span { font: 500 9px var(--sans); letter-spacing: 1px; text-transform: uppercase; color: var(--dim); }
+.conduct-input select { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 4px; background: #12161b; color: var(--ink); font: 11px var(--sans); }
+.conduct-hint { margin: 13px 0 0; padding-top: 11px; border-top: 1px solid var(--hud-border); font-size: 10px; color: var(--dim); }
+.conduct-chord[hidden], .conduct-input[hidden] { display: none; }
+.lrc-rhythm-inspector[hidden], .lrc-conductor[hidden], .lrc-mode-view[hidden] { display: none !important; }
 .lrc-rhythm-inspector { padding: 20px 22px 18px; }
 .lrc-rhythm-titlebar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 3px 0 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .lrc-rhythm-titlebar h2 { margin: 0; color: var(--ink); font: 600 24px/1.12 var(--mono); letter-spacing: .02em; }
