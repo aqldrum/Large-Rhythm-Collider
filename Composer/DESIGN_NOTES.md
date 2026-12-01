@@ -641,6 +641,8 @@ Avery's layout (the brief): a **Composer tab beside the Partitions tab**, in the
 
 ## Cosmos Compose mode (built 2026-10-22 night, sprint)
 
+**Retired 2026-12-01** (Avery): Compose is a main-page method; Cosmos gets the Conductor instead. This section and the onset-dust section describe code that now lives only in git history (last at 1034b1c).
+
 Cosmos's Rhythm and Grid cards gained a COMPOSE button (phase E1: audio and logic; the dust and the choreography are E2). The cross-project calls are here; the Cosmos side is in `Cosmos/engine/cosmos-compose.js`'s header, and the seam survey is the git-ignored `Cosmos/docs/composition-survey-2026-10-22/REPORT.md`.
 
 **Decided (Avery, 2026-10-22).**

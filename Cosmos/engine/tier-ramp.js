@@ -86,7 +86,7 @@ export function planTierRamp(from, to) {
   while (rises('poolCap', work, to)) {
     work.poolCap = Math.min(to.poolCap, work.poolCap + RAMP_POOL_STEP); dirty = true; push();
   }
-  // 7. Everything else that rises (reach, backlog, the bloom range re-fetch, compose budgets) last, together.
+  // 7. Everything else that rises (reach, backlog, the bloom range re-fetch) last, together.
   for (const key of keys) take(key);
   push();
   return stages;

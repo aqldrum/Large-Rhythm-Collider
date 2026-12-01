@@ -1278,7 +1278,7 @@ export function compose(layers, cycleSeconds, { seed = 1, overrides = {}, worker
 
   const traceCaps = trace ? traceCapsOf(trace) : null;   // STEP 4a: true → TRACE_CAPS; { caps } → ALTERNATE_CAPS + caps
   const refusal = (r) => (trace ? { ...r, trace: refusedTrace(r, { cycleSeconds, caps: traceCaps }) } : r);
-  // PREBUILT ROW (Cosmos Compose, E1): options.row, a row built elsewhere (superrow.js), stands in for buildRow(layers)
+  // PREBUILT ROW: options.row, a row built elsewhere, stands in for buildRow(layers)
   const row = arguments[2]?.row ?? buildRow(layers, { gate: ONSET_GATE });
   if (!isRow(row)) return refusal({ version: COMPOSER_SPEC_VERSION, input, refused: true, reason: row.tooDense ? 'tooDense' : 'tooLarge', detail: row });
   const few = toneGate(row, MIN_TONES);

@@ -33,7 +33,7 @@ export const TRACE_CAPS = Object.freeze({
 });
 /** STEP 4a: the caps of `trace: { caps }` (the alternates by bar × part: STEP4_RECOMMENDATIONS.md §1), before its
  *  own `caps`: a bar's 12 best chords and a phrase's 8 runner-up lines. `trace: true` keeps TRACE_CAPS (the show's,
- *  which Cosmos's dust and the main page's animation read), so nothing that asks `true` sees a longer list (proposed). */
+ *  which the main page's animation reads), so nothing that asks `true` sees a longer list (proposed). */
 export const ALTERNATE_CAPS = Object.freeze({ ...TRACE_CAPS, chordCandidates: 12, runnersUp: 8 });
 /** the caps the `trace` option of compose() asks for: true → TRACE_CAPS; { caps } → ALTERNATE_CAPS with `caps` over them */
 export function traceCapsOf(option) {

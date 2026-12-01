@@ -149,15 +149,15 @@ audio.initAudio();
 globalThis.setInterval = realSetInterval;
 const pulse = () => { for (const fn of pulses) fn(); };
 const advance = (seconds) => { for (let t = 0; t < seconds - 1e-9; t += 0.025) { ctx.currentTime += 0.025; pulse(); } };
-const { flightGain, bedGain } = audio.debugFlightHold().nodes;
+const { muteGainNode, bedGain } = audio.debugAudioNodes();
 const convolvers = () => ctx.nodes.filter(n => n.kind === 'Convolver');
 const live = () => convolvers().filter(c => c.outs.length || inputsOf(ctx, c).length);
 {
   const s = audio.audioDietState();
   check('a tier set before init is applied at birth: shared room, 8-star ceiling', s.reverb === 'shared' && s.rowBudget === 64, JSON.stringify(s));
   const on = live();
-  check('exactly one convolver is wired, and it returns past the MIX crossfade (into flightGain)',
-    on.length === 1 && on[0].outs.length === 1 && on[0].outs[0] === flightGain, `${on.length} live of ${convolvers().length}`);
+  check('exactly one convolver is wired, and it returns past the MIX crossfade (into muteGainNode)',
+    on.length === 1 && on[0].outs.length === 1 && on[0].outs[0] === muteGainNode, `${on.length} live of ${convolvers().length}`);
   const fade = inputsOf(ctx, on[0]);
   const sends = fade.length === 1 ? inputsOf(ctx, fade[0]) : [];
   check('it is fed, through its input fade, by two sends (bed+lead, rows)', fade.length === 1 && sends.length === 2);
@@ -175,7 +175,7 @@ audio.setReverbMode('split');
   advance(2.5);
   const on = live();
   check('…and once the 2 s shared tail is over: two rooms (bed + rows), the shared one unwired',
-    on.length === 2 && on.every(c => c.outs.length === 1 && c.outs[0] !== flightGain) && !audio.audioDietState().roomsWired.shared, `${on.length} live`);
+    on.length === 2 && on.every(c => c.outs.length === 1 && c.outs[0] !== muteGainNode) && !audio.audioDietState().roomsWired.shared, `${on.length} live`);
   const bedRoom = on.find(c => c.outs[0].outs.includes(bedGain));
   check('the bed\'s room returns through bedGain again (today\'s graph)', !!bedRoom);
   audio.setReverbMode('shared');

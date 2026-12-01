@@ -51,10 +51,7 @@ check('recents push is the policy one (limit 3)', pushRecentRoot([ladder[1], lad
 
 console.log('\n  Flight wiring');
 const flight = readFileSync(new URL('../flight-view.js', import.meta.url), 'utf8');
-const audio = readFileSync(new URL('../audio/cosmos-audio.js', import.meta.url), 'utf8');
 check('R fires once per press, and leaves Cmd/Ctrl+R to the browser',
   flight.includes("if (firstPress && k === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) forceRootChange();"));
-check('inert while a composition holds the transport',
-  /export function forceRootChange\(\) \{\s+if \(flightHold\) return null;/.test(audio));
 console.log(PASS ? '\nALL PASS' : '\nFAILURES');
 process.exit(PASS ? 0 : 1);

@@ -1,8 +1,7 @@
 // trace-frames.js — the compose trace as animation frames: a pure "timeline + a time t → what to draw" mapping for the
 // main page's Linear Plot (built 2026-10-22 night, sprint; proposed, not ruled). No DOM, no clock, no canvas: a frame is
 // plain data — marks on onsets, polylines through onsets, rules at onsets, tinted bar bands, and the parts landed so
-// far — that a painter draws over a cached base (compose-animator.js paints it on the overlay's snapshot). Cosmos's
-// dust renderer can follow the same pattern: build a scene once, ask it for frames.
+// far — that a painter draws over a cached base (compose-animator.js paints it on the overlay's snapshot).
 //
 //   animationTimeline(trace)                     → traceTimeline with the page's beat budgets, fitted to 4–8 s
 //   buildScene({ trace, plot, final, timeline }) → a scene, or null (no trace, a refusal, a trace of another rhythm)

@@ -105,8 +105,7 @@ const fail = (what) => { throw new Error(`composer/rearrange: ${what}`); };
 const QUALITY = new Map([...CHORD_QUALITIES, ...FALLBACK_QUALITIES].map((q) => [q.id, q]));
 
 /** the row and cells a spec was composed over: buildRow(input.layers) and buildCells from its knobs — a MIDI target's
- *  N-bar cut (knobs.cut) cropped to its bars (not for a spec composed over a prebuilt row, as Cosmos's
- *  superrow composes are) → { row, cells } */
+ *  N-bar cut (knobs.cut) cropped to its bars (not for a spec composed over a prebuilt row) → { row, cells } */
 export function materialsOf(spec) {
   if (!spec || spec.refused) fail('no materials for a refused spec');
   const row = buildRow(spec.input.layers, { gate: ONSET_GATE });
