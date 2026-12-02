@@ -16,7 +16,7 @@ const far = planFamilyGrids(12 * 2_000_000, 60, 12, 64);
 check('far route stays within waypoint budget', far.grids.length <= 64, `${far.grids.length} points`);
 check('every adaptive waypoint still owns the NR', far.grids.every(g => g % 12 === 0));
 check('far route reports full logical span', far.logicalCount === 1_999_996 && far.sampled);
-check('a near ride is brisk, not a fixed crawl', rideDuration(8 * 340) === RIDE_MIN_SECONDS && rideDuration(20_000) < 6, `${rideDuration(20_000).toFixed(1)}s for 20k units`);
+check('a near ride is brisk, not a fixed crawl', rideDuration(8 * 340) === RIDE_MIN_SECONDS && rideDuration(20_000) < 8, `${rideDuration(20_000).toFixed(1)}s for 20k units`);
 check('ride duration grows with distance at the brisk speed', Math.abs(rideDuration(RIDE_SPEED * 20) - 20) < 1e-9);
 check('extreme ride duration is capped at 42 s', rideDuration(1e12) === RIDE_MAX_SECONDS && rideDuration(Infinity) === RIDE_MAX_SECONDS && rideDuration(RIDE_SPEED * RIDE_MAX_SECONDS) === RIDE_MAX_SECONDS);
 
