@@ -98,6 +98,7 @@ let performanceFaceToggle = null, harmonyFaceToggle = null;
 
 const KNOB_SWEEP_DEG = 270;                 // indicator arc, copied from the ADSR knob (ToneRowPlayback.js:1498)
 const KNOB_DRAG_PER_PX = 0.005;             // normalized change per px of vertical drag (same feel as ADSR)
+const KNOB_MAX_STEP_PX = 40;              // largest single mousemove step a knob accepts (drops pointer-lock warp spikes)
 
 // Paint ANY rail control to match the state — knob, button, or switch. One place, called for the initial
 // paint, from every change, and from applyRailToEngine's per-entry restoration, so a drag, a keyboard
@@ -184,22 +185,34 @@ function buildKnob(name) {
   // `movementY` instead of reading the absolute position; the cursor comes back where it was pressed. The
   // position is accumulated and clamped to [0,1], so overshooting an end and reversing responds at once.
   // If the lock is refused or lost mid-drag (Esc), the same accumulator falls back to clientY deltas.
-  let dragging = false, lastY = 0, pos = 0;
+  //
+  // Two guards keep a bad event from slamming a knob (VOLUME to 0 is silence, and the release persists it):
+  //  • Chrome can report one huge movementY as the lock engages or drops (the cursor warp). The first event
+  //    after any lock change is skipped, and every step is capped at KNOB_MAX_STEP_PX.
+  //  • A mouseup the page never sees (released outside the window, or swallowed by the lock change) used to
+  //    leave the drag live, so the knob then followed the bare mouse. A move with the button up ends it.
+  let dragging = false, lastY = 0, pos = 0, wasLocked = false;
   const locked = () => document.pointerLockElement === dial;
   const onMove = e => {
     if (!dragging) return;
-    const dy = locked() ? e.movementY : e.clientY - lastY;
+    if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) { onUp(); return; }   // button already up: missed mouseup
+    const nowLocked = locked();
+    if (nowLocked !== wasLocked) { wasLocked = nowLocked; lastY = e.clientY; return; }   // lock edge: drop the warp event
+    const raw = nowLocked ? e.movementY : e.clientY - lastY;
     lastY = e.clientY;
+    const dy = Math.max(-KNOB_MAX_STEP_PX, Math.min(KNOB_MAX_STEP_PX, Number.isFinite(raw) ? raw : 0));
     pos = Math.max(0, Math.min(1, pos - dy * KNOB_DRAG_PER_PX));
     railParams.setNorm(name, pos, { persist: false });   // live audio, no per-move localStorage write
   };
   const onUp = () => {
+    if (!dragging) return;
     dragging = false; dial.classList.remove('active'); railParams.persistNow();   // flush the drag's final value once
     if (locked()) document.exitPointerLock();
     document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
   };
   dial.addEventListener('mousedown', e => {
-    e.preventDefault(); dragging = true; lastY = e.clientY; pos = railParams.norm(name);
+    if (e.button !== 0) return;
+    e.preventDefault(); dragging = true; lastY = e.clientY; pos = railParams.norm(name); wasLocked = locked();
     dial.classList.add('active'); document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
     try { dial.requestPointerLock?.()?.catch?.(() => {}); } catch { /* refused: the clientY fallback drives the drag */ }
   });
