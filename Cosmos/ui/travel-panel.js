@@ -202,12 +202,22 @@ export function createTravelPanel({ button, panel, hooks }) {
     if (open) hooks.tap?.ready().then(ready => { tapSection.hidden = !ready; }, () => { tapSection.hidden = true; });
   }
 
-  input.addEventListener('input', () => { if (ladder) resetTake(); read(); });   // typing takes over from a tapped rhythm
+  // A destination never holds letters, so the box refuses them: T (which toggles this panel) closes it from
+  // inside the box without typing a "t", and pasted or dropped text loses its letters.
+  input.addEventListener('input', () => {
+    const clean = input.value.replace(/[a-z]/gi, '');
+    if (clean !== input.value) { const at = input.selectionStart - (input.value.length - clean.length); input.value = clean; input.setSelectionRange(Math.max(0, at), Math.max(0, at)); }
+    if (ladder) resetTake(); read();   // typing takes over from a tapped rhythm
+  });
   pad.addEventListener('pointerdown', tap);
   fine.addEventListener('input', placeTake);
   input.addEventListener('keydown', e => {
     e.stopPropagation();   // typing never reaches the flight or the page behind it
     if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
+    else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[a-z]$/i.test(e.key)) {
+      e.preventDefault();   // letters are never part of a destination
+      if (e.key.toLowerCase() === 't' && !e.repeat) setOpen(false);   // T toggles the panel, from inside the box too
+    }
   });
   form.addEventListener('submit', e => { e.preventDefault(); travel(); });
   panel.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
