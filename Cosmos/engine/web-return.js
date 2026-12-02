@@ -185,7 +185,7 @@ export function unitDelta(a, b) {
 // billion-node logical span is still a deliberate ride, never a multi-day simulation. Speed is world
 // units/s averaged over the whole ride (the cosine ease peaks at ~π/2 × this). The floor keeps a
 // hop between neighbours from reading as a teleport.
-export const RIDE_SPEED = 2800;       // ≈ 8 cells/s on average
+export const RIDE_SPEED = 1200;       // ≈ 3.5 cells/s on average
 export const RIDE_MIN_SECONDS = 3;
 export const RIDE_MAX_SECONDS = 42;
 export function rideDuration(pathLength) {
