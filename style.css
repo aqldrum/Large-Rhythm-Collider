@@ -3858,6 +3858,62 @@ body.cosmos-active #cosmos-view {
     min-height: 28px; border: 1px solid var(--hud-border); border-radius: 4px; background: #11161a;
     color: var(--hud-text); font: 9px var(--sans); letter-spacing: .5px;
 }
+/* SCALE's pencil sits on the label row; the notepad opens above the rail, anchored to the SCALE control. */
+#cosmos-rail .rail-scale { position: relative; }
+#cosmos-rail .rail-scale-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 4px; }
+#cosmos-rail .rail-scale-head > span { color: var(--hud-accent); font: 9px var(--sans); letter-spacing: 1.1px; text-transform: uppercase; }
+#cosmos-rail .rail-scale-pencil {
+    width: 18px; height: 18px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid transparent; border-radius: 4px; background: none; color: var(--hud-text-muted); cursor: pointer;
+}
+#cosmos-rail .rail-scale-pencil svg { width: 11px; height: 11px; display: block; }
+#cosmos-rail .rail-scale-pencil:hover, #cosmos-rail .rail-scale-pencil.active { color: var(--hud-accent); border-color: var(--hud-border); }
+#cosmos-rail .scale-notepad {
+    position: absolute; left: -10px; bottom: calc(100% + 18px); z-index: 2; width: 236px; box-sizing: border-box; padding: 10px 12px;
+    background: var(--hud-bg); border: 1px solid var(--hud-border); border-radius: var(--border-radius);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 2px 10px rgba(0,0,0,.3);
+    font-family: var(--sans); color: var(--hud-text-muted);
+}
+#cosmos-rail .scale-notepad[hidden] { display: none; }
+#cosmos-rail .scale-notepad-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+#cosmos-rail .scale-notepad-name {
+    flex: 1; min-width: 0; height: 24px; padding: 0 6px; box-sizing: border-box; border: 1px solid transparent; border-radius: 4px;
+    background: none; color: var(--hud-accent); font: 500 10px var(--sans); letter-spacing: 1px; text-transform: uppercase;
+}
+#cosmos-rail .scale-notepad-name:hover { border-color: var(--hud-border); }
+#cosmos-rail .scale-notepad-name:focus { outline: none; border-color: var(--hud-accent); }
+#cosmos-rail .scale-notepad-name::placeholder { color: var(--hud-accent); opacity: .55; }
+#cosmos-rail .scale-notepad-close { padding: 0 4px; border: 0; background: none; color: var(--dim); font-size: 15px; line-height: 1; cursor: pointer; }
+#cosmos-rail .scale-notepad-close:hover { color: var(--ink); }
+/* The pad and its gutter share one 16px line so each readout sits on its own line; the pad never wraps. */
+#cosmos-rail .scale-notepad-root, #cosmos-rail .scale-notepad-pad, #cosmos-rail .scale-notepad-readout { font: 500 11px/16px var(--mono); }
+#cosmos-rail .scale-notepad-root { display: flex; justify-content: space-between; padding: 0 8px 2px; color: var(--dim); opacity: .75; }
+#cosmos-rail .scale-notepad-sheet {
+    display: flex; height: 136px; border: 1px solid var(--hud-border); border-radius: 4px; background: rgba(255,255,255,.035); overflow: hidden;
+}
+#cosmos-rail .scale-notepad-sheet:focus-within { border-color: var(--hud-accent); }
+#cosmos-rail .scale-notepad-pad {
+    flex: 1; min-width: 0; margin: 0; padding: 4px 8px; border: 0; resize: none; background: none; color: var(--ink);
+    white-space: pre; overflow: auto; scrollbar-width: thin;
+}
+#cosmos-rail .scale-notepad-pad:focus { outline: none; }
+#cosmos-rail .scale-notepad-pad::placeholder { color: var(--dim); opacity: .45; }
+#cosmos-rail .scale-notepad-gutter { width: 64px; flex: 0 0 64px; padding: 4px 8px 4px 0; box-sizing: border-box; overflow: hidden; text-align: right; }
+#cosmos-rail .scale-notepad-readout { color: var(--hud-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cosmos-rail .scale-notepad-readout.dim { opacity: .45; }
+#cosmos-rail .scale-notepad-readout.error { color: #ff6b6b; }
+#cosmos-rail .scale-notepad-summary { min-height: 14px; margin-top: 6px; font-size: 10px; line-height: 1.4; color: var(--hud-text-muted); }
+#cosmos-rail .scale-notepad-summary.error { color: #ff6b6b; }
+#cosmos-rail .scale-notepad-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+#cosmos-rail .scale-notepad-spacer { flex: 1; }
+#cosmos-rail .scale-notepad-btn {
+    padding: 5px 9px; border: 1px solid var(--hud-border); border-radius: 4px; background: rgba(255,255,255,.025);
+    color: var(--hud-text-muted); font: 600 8px var(--sans); letter-spacing: .8px; cursor: pointer;
+}
+#cosmos-rail .scale-notepad-btn:hover:not(:disabled) { color: var(--hud-text); border-color: var(--hud-accent); }
+#cosmos-rail .scale-notepad-btn:disabled { opacity: .4; cursor: default; }
+#cosmos-rail .scale-notepad-btn.armed { color: #ff6b6b; border-color: #ff6b6b; }
+#cosmos-rail .scale-notepad-save:not(:disabled) { color: #0b0d10; background: var(--hud-accent); border-color: var(--hud-accent); }
 /* The three toggles consolidated into pill switches. Dropping the ON/OFF readout column (kept only for MIDI
    OUT, whose status is a port name) narrows the block from 145px and lets VOICE share the strip. */
 #cosmos-rail .rail-switches { min-width: 112px; display: flex; flex-direction: column; gap: 8px; }

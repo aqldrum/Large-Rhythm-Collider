@@ -18,7 +18,7 @@ import { anchorDelta, createRhythmGate } from '../conduct/rhythm-gate.js';
 import { ROOM_FADE_TC, ROOM_UNWIRE_MARGIN, SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
   DEFAULT_HARMONY_SOURCE, DEFAULT_HARMONY_TOLERANCE_CENTS, DEFAULT_SCALE_POLICY,
-  HARMONY_SOURCES, SCALE_POLICIES, bedTargetsForPolicy, harmonyPolicyDefinitionKey,
+  HARMONY_SOURCES, scalePolicyFor, customScaleRevision, bedTargetsForPolicy, harmonyPolicyDefinitionKey,
   matchHarmonyTarget, normalizeHarmonyPolicy, rootPolicyStableKey,
 } from './harmony-policy.js';
 import { CosmosMidiOut } from './cosmos-midi-out.js';
@@ -895,14 +895,26 @@ export function setHarmonySource(source) {
 }
 
 export function setHarmonyScale(scaleId) {
-  const next = SCALE_POLICIES[scaleId] ? scaleId : DEFAULT_SCALE_POLICY;
+  const next = scalePolicyFor(scaleId) ? scaleId : DEFAULT_SCALE_POLICY;
   if (next === harmonyScale) return harmonyScale;
   harmonyScale = next;
-  if (harmonySource === HARMONY_SOURCES.SCALE) {
-    resetHarmonyDecisionBaseline();
-    rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id, []);
-  }
+  scaleNotesChanged();
   return harmonyScale;
+}
+
+// A custom scale was edited (or deleted) under its id. The policy cache sees the new notes through
+// customScaleRevision; this re-starts the decision baseline the way a scale switch does, and a deleted scale falls
+// back to the default.
+export function refreshHarmonyScale() {
+  if (!scalePolicyFor(harmonyScale)) harmonyScale = DEFAULT_SCALE_POLICY;
+  scaleNotesChanged();
+  return harmonyScale;
+}
+
+function scaleNotesChanged() {
+  if (harmonySource !== HARMONY_SOURCES.SCALE) return;
+  resetHarmonyDecisionBaseline();
+  rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id, []);
 }
 
 export function setRowFundamental(on) {
@@ -1261,7 +1273,7 @@ const currentChordTargets = () => currentChordSemitones().map(degree => degree *
 // identity cache (harmony-policy.js) collapse the per-tick/per-frame selection-key normalize too.
 let _harmonyPolicyCache = null, _harmonyPolicyCacheKey = null;
 export function currentWalkPolicy() {
-  const key = `${harmonySource}|${harmonyScale}|${skyChordId}`;
+  const key = `${harmonySource}|${harmonyScale}|${skyChordId}|${customScaleRevision()}`;
   if (key !== _harmonyPolicyCacheKey) {
     _harmonyPolicyCacheKey = key;
     _harmonyPolicyCache = normalizeHarmonyPolicy({
@@ -2003,7 +2015,7 @@ export function currentSkyChord() {
       pcs: [...conductChord.pcs], bassPc: conductChord.bassPc };
   }
   if (policy.source === HARMONY_SOURCES.SCALE) {
-    return { symbol: SCALE_POLICIES[policy.scaleId].label, id: policy.id, semitones: policy.targets.map(target => target / 100), targets: [...policy.targets], source: policy.source,
+    return { symbol: scalePolicyFor(policy.scaleId).label, id: policy.id, semitones: policy.targets.map(target => target / 100), targets: [...policy.targets], source: policy.source,
       ...(policy.ratios ? { ratios: [...policy.ratios] } : {}) };
   }
   return { symbol: CHORDS[skyChordId].symbol, id: skyChordId, semitones: currentChordSemitones(), targets: [...policy.targets], source: policy.source };

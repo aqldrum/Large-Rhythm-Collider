@@ -31,9 +31,11 @@ import { railParams } from './rail-params.js';
 import {
   setMix, setVolume, setSpace, setRichness, setFundamentalOffset, setTargetOnsetRate,
   setMuted, setHarmonyHold, setHarmonySource, setHarmonyScale, setRowFundamental, setModulation, setMidiOut,
-  setInstrument,
+  setInstrument, refreshHarmonyScale,
 } from '../audio/cosmos-audio.js';
-import { HARMONY_SOURCES, SCALE_POLICIES } from '../audio/harmony-policy.js';
+import { HARMONY_SOURCES, SCALE_POLICIES, DEFAULT_SCALE_POLICY, scalePolicyFor, customScalePolicies } from '../audio/harmony-policy.js';
+import { customScales } from '../audio/custom-scales.js';
+import { createScaleNotepad } from './scale-notepad.js';
 import { INSTRUMENTS } from '../../Audio/voices/recipes.js';
 
 // param → engine setter. Each is a thin, guarded, additive setter whose default reproduces the intended
@@ -54,7 +56,7 @@ export const ENGINE_SETTERS = Object.freeze({
   mute: setMuted,                      // bool — master mute; the transport keeps ticking
   hold: setHarmonyHold,                // bool — freezes chord + solved root, never the transport
   harmonySource: setHarmonySource,     // chord-walk | scale
-  scale: setHarmonyScale,              // normalized cent-target preset ID
+  scale: setHarmonyScale,              // normalized cent-target preset ID, or a custom-<n> scale (custom-scales.js)
   rowFundamental: setRowFundamental,   // bool — schedule-time literal 1/1 attacks only
   modulation: setModulation,           // bool — retune each newly solved root to the fundamental
   instrument: setInstrument,           // choice — synthesis palette (classic | glass | warm = Arcade | Drops | Brass)
@@ -91,7 +93,7 @@ const segmentEls = new Map();  // param → { buttons }
 const selectEls = new Map();   // param → { select }
 let midiStatus = '';           // last MIDI-out outcome (port name or failure reason), shown on its readout
 let activeFace = 'performance';
-let performanceFace = null, harmonyFace = null, scaleControl = null, richnessControl = null;
+let performanceFace = null, harmonyFace = null, scaleControl = null, richnessControl = null, scaleNotepad = null;
 let performanceFaceToggle = null, harmonyFaceToggle = null;
 
 const KNOB_SWEEP_DEG = 270;                 // indicator arc, copied from the ADSR knob (ToneRowPlayback.js:1498)
@@ -146,6 +148,7 @@ function paintControl(name, value) {
 function updateBackFaceVisibility() {
   const scaleOn = railParams.get('harmonySource') === HARMONY_SOURCES.SCALE;
   if (scaleControl) scaleControl.hidden = !scaleOn;
+  if (!scaleOn) scaleNotepad?.close();
   if (richnessControl) richnessControl.hidden = scaleOn;
 }
 
@@ -274,21 +277,37 @@ function buildSegmented(name, options) {
   return fieldset;
 }
 
-function buildSelect(name, options) {
-  const spec = railParams.spec(name);
-  const label = document.createElement('label');
-  label.className = 'rail-setting rail-select'; label.dataset.param = name;
+// SCALE: the select, with the pencil beside its label that opens the custom-scale notepad (scale-notepad.js). The
+// presets come first; saved custom scales follow in their own group, rebuilt whenever one is saved or deleted.
+function buildScaleControl() {
+  const spec = railParams.spec('scale');
+  const wrap = document.createElement('div');
+  wrap.className = 'rail-setting rail-select rail-scale'; wrap.dataset.param = 'scale';
+  const head = document.createElement('div'); head.className = 'rail-scale-head';
   const text = document.createElement('span'); text.textContent = spec.label;
   const select = document.createElement('select'); select.setAttribute('aria-label', spec.label);
-  for (const option of options) {
-    const el = document.createElement('option'); el.value = option.value; el.textContent = option.label;
-    select.appendChild(el);
-  }
-  select.addEventListener('change', () => railParams.set(name, select.value));
-  label.append(text, select);
-  selectEls.set(name, { select });
-  paintControl(name, railParams.get(name));
-  return label;
+  select.addEventListener('change', () => railParams.set('scale', select.value));
+  scaleNotepad = createScaleNotepad({
+    store: customScales,
+    currentScale: () => railParams.get('scale'),
+    selectScale: id => railParams.set('scale', id),
+    scaleEdited: () => refreshHarmonyScale(),
+  });
+  head.append(text, scaleNotepad.pencil);
+  wrap.append(head, select, scaleNotepad.panel);
+  selectEls.set('scale', { select });
+  fillScaleOptions(select);
+  customScales.subscribe(() => { fillScaleOptions(select); paintControl('scale', railParams.get('scale')); });
+  paintControl('scale', railParams.get('scale'));
+  return wrap;
+}
+
+function fillScaleOptions(select) {
+  const option = policy => { const el = document.createElement('option'); el.value = policy.id; el.textContent = policy.label; return el; };
+  const custom = customScalePolicies();
+  const group = document.createElement('optgroup'); group.label = 'CUSTOM';
+  group.append(...custom.map(option));
+  select.replaceChildren(...Object.values(SCALE_POLICIES).map(option), ...(custom.length ? [group] : []));
 }
 
 function setRailFace(face, { focus = true } = {}) {
@@ -297,6 +316,7 @@ function setRailFace(face, { focus = true } = {}) {
   const performanceOn = activeFace === 'performance';
   performanceFace.hidden = !performanceOn; performanceFace.inert = !performanceOn;
   harmonyFace.hidden = performanceOn; harmonyFace.inert = performanceOn;
+  if (performanceOn) scaleNotepad?.close();
   if (focus) (performanceOn ? performanceFaceToggle : harmonyFaceToggle)?.focus();
 }
 
@@ -352,6 +372,8 @@ function applyMidiOut(on) {
 // MIDI OUT is skipped by design: it is transient, always false at entry, and enabling needs a gesture.
 export function applyRailToEngine() {
   if (!railParams.get('midiOut')) midiStatus = '';   // the old graph's port died with stopAudio's disable()
+  // A stored custom scale that is no longer saved (deleted, or its storage cleared) goes back to the default.
+  if (!scalePolicyFor(railParams.get('scale'))) railParams.set('scale', DEFAULT_SCALE_POLICY, { silent: true });
   for (const name of Object.keys(railParams.specs)) {
     const value = railParams.get(name);
     ENGINE_SETTERS[name]?.(value);
@@ -413,7 +435,7 @@ export function ensureRail() {
     { value: HARMONY_SOURCES.CHORD_WALK, label: 'CHORD WALK' },
     { value: HARMONY_SOURCES.SCALE, label: 'SCALE' },
   ]);
-  scaleControl = buildSelect('scale', Object.values(SCALE_POLICIES).map(policy => ({ value: policy.id, label: policy.label })));
+  scaleControl = buildScaleControl();
   richnessControl = buildSegmented('richness', railParams.spec('richness').stops.map((label, index) => ({ value: index + 1, label: label.toUpperCase() })));
   // VOICE: the synthesis palette, rendered exactly like HARMONY SOURCE / RICHNESS. Labels come from the
   // presets so a future palette's display name stays single-sourced; the order follows the spec's `choices`.
@@ -439,5 +461,6 @@ export function ensureRail() {
     if (name === 'midiOut') { applyMidiOut(!!value); return; }   // async + rollback — its own applier
     ENGINE_SETTERS[name]?.(value);   // gestures drive the engine live
     paintControl(name, value);       // …and repaint the control through the same path
+    if (name === 'scale') scaleNotepad?.selectionChanged(value);
   });
 }

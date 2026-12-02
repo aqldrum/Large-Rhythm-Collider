@@ -52,7 +52,7 @@ export function smallestStepCents(targets) {
 //   windows     the row/root window is at most a third of the smallest step and the lead window at most half,
 //               so neighbouring targets never share a tone. All nine below land on the global 15¢ / 35¢; the
 //               clamp is there for denser scales later (shrutis, 31-EDO).
-function targetedScale(id, label, { ratios = null, cents = null, bed }) {
+export function targetedScale(id, label, { ratios = null, cents = null, bed }) {
   const targets = ratios ? ratios.map(ratioToCentsExact) : cents;
   const bedTargets = bed.map(value => typeof value === 'string' ? ratioToCentsExact(value) : value);
   const step = smallestStepCents(targets);
@@ -96,6 +96,20 @@ export const SCALE_POLICIES = Object.freeze({
     cents: Array.from({ length: 7 }, (_, i) => i * 1200 / 7), bed: [0, 1200 * 2 / 7, 1200 * 4 / 7] }),
 });
 
+// Custom scales (Cosmos/audio/custom-scales.js) are typed by the listener, so they cannot live in the frozen table
+// above. They register here and every lookup goes through scalePolicyFor. Ids are `custom-<n>`; a preset id never
+// matches. `customScaleRevision` moves on every register, so a cache keyed on (source, scaleId) can tell that the
+// scale behind an unchanged id was edited.
+export const CUSTOM_SCALE_ID = /^custom-\d+$/;
+let customScales = new Map(), customRevision = 0;
+export function registerCustomScales(scales) {
+  customScales = new Map((scales || []).filter(scale => CUSTOM_SCALE_ID.test(scale?.id)).map(scale => [scale.id, scale]));
+  customRevision++;
+}
+export const customScaleRevision = () => customRevision;
+export const customScalePolicies = () => [...customScales.values()];
+export const scalePolicyFor = id => SCALE_POLICIES[id] || customScales.get(id) || null;
+
 export function normalizeHarmonyPolicy({
   source = DEFAULT_HARMONY_SOURCE,
   scaleId = DEFAULT_SCALE_POLICY,
@@ -104,7 +118,7 @@ export function normalizeHarmonyPolicy({
   toleranceCents = DEFAULT_HARMONY_TOLERANCE_CENTS,
 } = {}) {
   const normalizedSource = source === HARMONY_SOURCES.SCALE || source === HARMONY_SOURCES.CONDUCT ? source : HARMONY_SOURCES.CHORD_WALK;
-  const scale = SCALE_POLICIES[scaleId] || SCALE_POLICIES[DEFAULT_SCALE_POLICY];
+  const scale = scalePolicyFor(scaleId) || SCALE_POLICIES[DEFAULT_SCALE_POLICY];
   const targets = normalizeCentTargets(normalizedSource === HARMONY_SOURCES.SCALE ? scale.targets : chordTargets);
   const requested = Math.max(0, Number.isFinite(+toleranceCents) ? +toleranceCents : DEFAULT_HARMONY_TOLERANCE_CENTS);
   // A targeted scale's window is a ceiling on the caller's; the 12TET presets and the walk carry none.
@@ -173,7 +187,9 @@ export function harmonyPolicyDefinitionKey(policy) {
 export function rootPolicyStableKey(policy) {
   const source = policy?.source === HARMONY_SOURCES.SCALE ? HARMONY_SOURCES.SCALE : HARMONY_SOURCES.CHORD_WALK;
   const scale = source === HARMONY_SOURCES.SCALE ? (policy?.scaleId || DEFAULT_SCALE_POLICY) : 'walk';
-  return `rootpolicy:${source}|${scale}`;
+  // A custom scale can be edited under the same id; its notes are part of what the root was solved for.
+  const notes = CUSTOM_SCALE_ID.test(scale) ? `:${normalizeCentTargets(policy?.targets).join(',')}` : '';
+  return `rootpolicy:${source}|${scale}${notes}`;
 }
 
 export function harmonyPolicySelectionKey(root, policy) {

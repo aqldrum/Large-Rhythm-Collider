@@ -50,7 +50,10 @@ export const RAIL_PARAMS = Object.freeze({
   space:       { default: 0.5,  min: 0,     max: 1,    curve: 'linear', persist: true,  unit: '',         group: 'texture',   label: 'SPACE' },
   harmonySource: { default: 'chord-walk', curve: 'choice', choices: ['chord-walk', 'scale'], persist: true, group: 'harmony', label: 'HARMONY SOURCE' },
   scale:       { default: 'diatonic-major', curve: 'choice', choices: ['chromatic', 'diatonic-major', 'just-major', 'harmonic-8-16', 'subharmonic-16-8',
-                 'hexany-1357', 'slendro-7', 'maqam-rast', 'maqam-bayati', 'gong-pentatonic', 'thai-7edo'], persist: true, group: 'harmony', label: 'SCALE' },
+                 'hexany-1357', 'slendro-7', 'maqam-rast', 'maqam-bayati', 'gong-pentatonic', 'thai-7edo'], persist: true, group: 'harmony', label: 'SCALE',
+                 // A custom scale (custom-scales.js) is also a legal stored value. Whether it still EXISTS is the rail's
+                 // check at entry (rail-view applyRailToEngine), since the scales live in their own storage.
+                 accepts: /^custom-\d+$/ },
   rowFundamental: { default: true, curve: 'bool', persist: true, group: 'advanced', label: 'ROW 1/1' },
   // Default ON — carries the `f54198c` lab entry default forward (see MODULATION_DEFAULT in cosmos-audio.js).
   modulation:  { default: true,                        curve: 'bool',   persist: true,                    group: 'advanced',  label: 'MODULATION' },
@@ -72,7 +75,7 @@ const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 // Coerce/clamp a raw value into a spec's legal domain — the STORAGE form the module keeps.
 export function clampParam(spec, raw) {
   if (spec.curve === 'bool') return !!raw;
-  if (spec.curve === 'choice') return spec.choices.includes(raw) ? raw : spec.default;
+  if (spec.curve === 'choice') return spec.choices.includes(raw) || (typeof raw === 'string' && spec.accepts?.test(raw)) ? raw : spec.default;
   const n = Number(raw);
   if (!Number.isFinite(n)) return spec.default;
   if (spec.curve === 'detent') return clampNum(Math.round(n), spec.min, spec.max);   // integer stops
