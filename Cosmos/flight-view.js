@@ -2081,7 +2081,6 @@ const conductor = createConductor({
     },
     rhythm: on => {
       if (!on) { setRhythmBeat(null); dropUnusedIndexes(); }
-      renderControls();   // the B row dims/undims with RHYTHM
       markFieldDirty();
     },
     beat: beat => { if (setRhythmBeat(beat)) markSoftMembershipDirty(); },   // the first beat switches drums in: the frame's key sees it
@@ -2550,7 +2549,7 @@ function renderControls() {
     ['click', 'inspect / bloom'], ['right-click', 'collapse'], ['Esc', 'cancel travel / close card / exit'],
     ...(placement === 'hilbert' ? [['G', gravityControlLabel(gravity), gravity === 'off'], ['V', 'chase view']] : []),
     ['M', 'mute'], ['H', 'hold harmony'], ['R', 'change root now'],
-    ['B', 'tap the beat', !conductor.rhythm],   // dim until the Conductor's RHYTHM is on (B does nothing before)
+    ['B', 'tap the beat (starts Rhythm)'],
     ['C', 'full sky debug'], ['T', 'travel'], ['1–0', 'toggle webs']];
   controlsEl.innerHTML = rows.map(([k, v, dim]) => `<div class="help-kv${dim ? ' dim' : ''}"><span>${k}</span><b>${v}</b></div>`).join('');
 }
@@ -3640,7 +3639,11 @@ function bindControls() {
     // V → chase view: pull back behind and above the ship, and back to the cockpit. Cube only (setViewMode
     // refuses spine placement). Only what is SEEN moves — the ship keeps the controls, the hearing and the key.
     if (firstPress && k === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey) setViewMode(viewMode === 'chase' ? 'first' : 'chase');
-    if (firstPress && k === 'b' && conductor.rhythm) conductor.tap(e.timeStamp || performance.now());   // B → tap the beat
+    // B → tap the beat; the first press turns RHYTHM on (drums with it) and counts as the downbeat
+    if (firstPress && k === 'b') {
+      if (!conductor.rhythm) { if (conductorPanel) conductorPanel.startRhythm(); else { setRhythmGrip(1); conductor.setRhythm(true); } }
+      conductor.tap(e.timeStamp || performance.now());
+    }
     if (firstPress && k === 'h') toggleHarmonyHold();   // H → freeze/release chord + solved root; transport keeps running
     // R → change the sky root now (hidden; Cmd/Ctrl+R stays the browser's reload)
     if (firstPress && k === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) forceRootChange();

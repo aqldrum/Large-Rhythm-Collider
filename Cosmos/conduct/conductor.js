@@ -79,7 +79,8 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
         changed();
         return false;
       }
-      if (!rhythm) { rhythm = true; rhythmNote = ''; hooks.rhythm(true); changed(); }
+      // DRUMS default ON with RHYTHM (Avery, 2026-12-02); they only sound once a beat is set, and can be switched off after.
+      if (!rhythm) { rhythm = true; rhythmNote = ''; hooks.rhythm(true); setDrums(true); changed(); }
       const got = await rhythmMidi.enable();
       if (mine !== rhythmGeneration) { if (!rhythm) rhythmMidi.disable(); return rhythm; }
       rhythmNote = got.ok ? '' : got.reason; changed();

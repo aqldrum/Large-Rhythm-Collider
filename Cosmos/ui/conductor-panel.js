@@ -87,7 +87,13 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   toggle.addEventListener('click', () => { conductor.setHarmony(!conductor.harmony); });
   select.addEventListener('change', () => { conductor.chooseInput(select.value); select.blur(); refresh(); });   // hand the keys back to the flight
   rhythmToggle.addEventListener('mousedown', e => e.preventDefault());
-  rhythmToggle.addEventListener('click', () => { if (!conductor.rhythm) { grip.value = '1'; onGrip(1); } conductor.setRhythm(!conductor.rhythm); });
+  /** RHYTHM on at full grip, as the toggle does it — the B key calls this too, so a first tap needs no trip to the card */
+  function startRhythm() {
+    if (conductor.rhythm) return;
+    grip.value = '1'; onGrip(1);
+    conductor.setRhythm(true);
+  }
+  rhythmToggle.addEventListener('click', () => { if (conductor.rhythm) conductor.setRhythm(false); else startRhythm(); });
   drumsToggle.addEventListener('mousedown', e => e.preventDefault());
   drumsToggle.addEventListener('click', () => conductor.setDrums(!conductor.drums));
   pad.addEventListener('pointerdown', e => { e.preventDefault(); conductor.tap(e.timeStamp || performance.now()); });
@@ -96,5 +102,5 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   rhythmSelect.addEventListener('change', () => { conductor.chooseRhythmInput(rhythmSelect.value); rhythmSelect.blur(); refresh(); });
   conductor.subscribe(refresh);
   refresh();
-  return { refresh, refreshRhythmLine };
+  return { refresh, refreshRhythmLine, startRhythm };
 }
