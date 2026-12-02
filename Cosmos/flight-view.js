@@ -930,7 +930,7 @@ function drawAgents(view) {
 }
 
 let cv, ctx, hud, cosmos, pool, cam, webCanvas = null, webRenderer = null, webRouteGeneration = 0;
-let gravityRenderer = null, gravitySyncAt = -Infinity, gravitySyncDirty = true, gravityLastTick = 0, gravityDebugHold = false;
+let gravityRenderer = null, gravitySyncAt = -Infinity, gravitySyncDirty = true, gravityLastTick = 0, gravityDebugHold = false, audioTableKey = false;
 let webZoneAdded = [], webZoneRemoved = [], keys = {}, W = 0, H = 0, cx = 0, cy = 0, focal = 800, last = 0, started = false, bound = false;
 let hbLast = 0, hbPlans = 0, hbShards = 0, hbSolved = 0;   // per-second solve-progress heartbeat
 // Picking state. Cursor is tracked in CSS px (canvas-relative for hit-tests, client for the tooltip).
@@ -1285,6 +1285,7 @@ export function ensureFlight(canvas, hudEl) {
     ? new GravityRenderer(new URL('./workers/gravity-worker.js?v=1', import.meta.url))
     : null;
   gravityDebugHold = new URLSearchParams(location.search).get('gravityHold') === '1';
+  audioTableKey = new URLSearchParams(location.search).get('audioTable') === '1';
   gravitySyncAt = -Infinity; gravitySyncDirty = true; gravityLastTick = currentTicks();
   if (skyDebugEl) skyDebugEl.style.display = skyDebugOn ? 'block' : 'none';
   if (audioLabEl) audioLabEl.hidden = true;   // retired dev overlay — see the VIEW section note
@@ -2080,6 +2081,7 @@ const conductor = createConductor({
     },
     rhythm: on => {
       if (!on) { setRhythmBeat(null); dropUnusedIndexes(); }
+      renderControls();   // the B row dims/undims with RHYTHM
       markFieldDirty();
     },
     beat: beat => { if (setRhythmBeat(beat)) markSoftMembershipDirty(); },   // the first beat switches drums in: the frame's key sees it
@@ -2547,7 +2549,9 @@ function renderControls() {
   const rows = [['WASD / QE', 'move'], ['space', 'boost'], ['arrows', 'steer'], ['scroll', 'dolly'],
     ['click', 'inspect / bloom'], ['right-click', 'collapse'], ['Esc', 'cancel travel / close card / exit'],
     ...(placement === 'hilbert' ? [['G', gravityControlLabel(gravity), gravity === 'off'], ['V', 'chase view']] : []),
-    ['M', 'mute'], ['H', 'hold harmony'], ['C', 'full sky debug'], ['1–0', 'toggle webs']];
+    ['M', 'mute'], ['H', 'hold harmony'], ['R', 'change root now'],
+    ['B', 'tap the beat', !conductor.rhythm],   // dim until the Conductor's RHYTHM is on (B does nothing before)
+    ['C', 'full sky debug'], ['T', 'travel'], ['1–0', 'toggle webs']];
   controlsEl.innerHTML = rows.map(([k, v, dim]) => `<div class="help-kv${dim ? ' dim' : ''}"><span>${k}</span><b>${v}</b></div>`).join('');
 }
 
@@ -3470,7 +3474,7 @@ function loop() {
   // heartbeat: log solve throughput once/sec so stalls are visible (which op is flowing, worker errors)
   if (now - hbLast > 1000) {
     console.log(`[cosmos] zones ${st.total} · solved ${st.solved} (+${st.solved - hbSolved}/s) · solving ${st.solving} · pending ${st.pending} · tasks/s: plan ${ev.plans - hbPlans} shard ${ev.shards - hbShards} · inflight ${st.inFlight}/${pool.size} · worker-err ${pool.errors} · task-err ${ev.errors} · blooms ${bloomCache.size}`);
-    console.log(formatLive(audioTelemetry.report()));   // audio clock, current motion mode (T dumps the table)
+    console.log(formatLive(audioTelemetry.report()));   // audio clock, current motion mode (T dumps the table with ?audioTable=1)
     hbLast = now; hbPlans = ev.plans; hbShards = ev.shards; hbSolved = st.solved;
     for (const g of bloomCache.keys()) if (!cosmos.zones.has(g)) bloomCache.delete(g);   // drop evicted blooms
     if (selected && (selected.kind === 'star' || selected.kind === 'web')) showDetail(selected);   // refresh live abundance/state / visible Web count
@@ -3637,9 +3641,13 @@ function bindControls() {
     // R → change the sky root now (hidden; Cmd/Ctrl+R stays the browser's reload)
     if (firstPress && k === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) forceRootChange();
     if (firstPress && k === 'c') { skyDebugOn = !skyDebugOn; if (skyDebugEl) skyDebugEl.style.display = skyDebugOn ? 'block' : 'none'; }   // C → toggle the Full Sky debug overlay (dev)
-    // T → dump the audio-clock table (one row per motion mode) and start a fresh window. The protocol:
+    // T → open/close the Travel panel (not in the clean screen, where it is hidden). The dev audio-clock table
+    // that T used to dump now needs ?audioTable=1: one row per motion mode, then a fresh window. The protocol:
     // sit still ~10s, steer ~10s, fly ~10s, press T — the three rows are then directly comparable.
-    if (firstPress && k === 't') { console.log(formatTable(audioTelemetry.report())); audioTelemetry.reset(); }
+    if (firstPress && k === 't') {
+      if (audioTableKey) { console.log(formatTable(audioTelemetry.report())); audioTelemetry.reset(); }
+      else if (travelPanel && viewOptions.get('screen') !== 'clean') travelPanel.setOpen(!travelPanel.open);
+    }
     if (k.startsWith('arrow') || k === ' ') e.preventDefault();   // don't scroll the page
   }
   window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
