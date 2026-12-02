@@ -3941,7 +3941,12 @@ body.cosmos-active #cosmos-view {
 .conduct-input span { font: 500 9px var(--sans); letter-spacing: 1px; text-transform: uppercase; color: var(--dim); }
 .conduct-input select { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 4px; background: #12161b; color: var(--ink); font: 11px var(--sans); }
 .conduct-hint { margin: 13px 0 0; padding-top: 11px; border-top: 1px solid var(--hud-border); font-size: 10px; color: var(--dim); }
-.conduct-chord[hidden], .conduct-input[hidden] { display: none; }
+.conduct-second { margin-top: 14px; }
+.conduct-tap { width: 100%; height: 44px; margin-top: 10px; border: 1px solid var(--hud-border); border-radius: 4px; background: rgba(255,255,255,.04); color: var(--hud-text); font: 600 11px var(--sans); letter-spacing: 1.1px; text-transform: uppercase; cursor: pointer; touch-action: manipulation; user-select: none; }
+.conduct-tap:hover { border-color: var(--hud-accent); }
+.conduct-tap:active { background: rgba(0,255,136,.2); border-color: var(--hud-accent); }
+.conduct-input input[type="range"] { flex: 1; min-width: 0; accent-color: var(--hud-accent); }
+.conduct-chord[hidden], .conduct-input[hidden], .conduct-rhythm[hidden] { display: none; }
 .lrc-rhythm-inspector[hidden], .lrc-conductor[hidden], .lrc-mode-view[hidden] { display: none !important; }
 .lrc-rhythm-inspector { padding: 20px 22px 18px; }
 .lrc-rhythm-titlebar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 3px 0 14px; border-bottom: 1px solid rgba(255,255,255,.08); }

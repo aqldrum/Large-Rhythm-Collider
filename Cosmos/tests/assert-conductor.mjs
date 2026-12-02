@@ -155,7 +155,7 @@ console.log('\n  Flight wiring');
 {
   const flight = readFileSync(new URL('../flight-view.js', import.meta.url), 'utf8');
   check('the root solver reads the sky\'s own frame, never a played chord', flight.includes('const rootHarmonyPolicy = currentWalkPolicy();') && !flight.includes('rootPolicyStableKey(currentHarmonyPolicy())') && flight.includes('const currentRoot = currentSolvedRoot();'));
-  check('nothing is indexed unless HARMONY is on, and off lets every index go', flight.includes('if (conductor.harmony) requestOnsetIndex(') && flight.includes('z._rowAudio.index = z._rowAudio.indexError = null'));
+  check('nothing is indexed unless HARMONY or RHYTHM is on, and off lets every index go', flight.includes('const wantsIndexes = () => conductor.harmony || conductor.rhythm;') && flight.includes('if (wantsIndexes()) requestOnsetIndex(') && flight.includes('z._rowAudio.index = z._rowAudio.indexError = null'));
   check('leaving the flight switches it off', /export function stopFlight\(\) \{\s+if \(!started && !pool\) return;\s+conductor\.setHarmony\(false\);/.test(flight));
 }
 console.log(PASS ? '\nALL PASS' : '\nFAILURES');

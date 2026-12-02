@@ -13,6 +13,8 @@ import { normalizeRootLadder, resetPhraseTracker, observePhraseBoundary, pushRec
   classifyRootDestinations, rankModulationDestinations, decideRootAtBoundary, decideForcedRoot } from './sky-modulation.js';
 import { AUDIO_MODES, ROW_SWITCH_TICKS, ownerHarmonyMatch } from './cosmos-grid-audio-core.js';
 import { conductFrame } from '../conduct/chord-collector.js';
+import { createAnchorGrid, createRateLatch } from '../conduct/tempo-clock.js';
+import { anchorDelta, createRhythmGate } from '../conduct/rhythm-gate.js';
 import { ROOM_FADE_TC, ROOM_UNWIRE_MARGIN, SpatialGridRowPlayer, shouldScheduleRowAction, makeRowImpulse } from './spatial-grid-row-player.js';
 import {
   DEFAULT_HARMONY_SOURCE, DEFAULT_HARMONY_TOLERANCE_CENTS, DEFAULT_SCALE_POLICY,
@@ -323,6 +325,13 @@ let bedPoolRootKey = null;                       // the root the bed's pools wer
 let conductShift = null;                         // cents the sky is modulated to while conducting (null = wherever it was)
 let conductFund = 0, conductFundAt = -Infinity;  // PITCH as the frame reads it, settled (a knob drag must not re-pick every tone per step)
 const CONDUCT_FUND_SETTLE = 0.15;
+// RHYTHM: a tapped beat (on the audio clock) gates the rows, holds the tick rate, and puts chord changes on bars.
+let rhythmBeat = null, rhythmGrip = 1;           // rhythmBeat: tempo-clock's anchor grid, or null = no groove
+let fieldAnchorTicks = 0;                        // as fieldOnsetTicks, without literal 1/1
+let rhythmBar = null;                            // the bar the scheduler last saw, for rate changes
+let chordBarAt = -Infinity;                      // audio time a chord already decided takes effect (a bar line, less delta)
+const CHORD_BAR_LEAD = SCHEDULE_AHEAD + 0.12;    // a chord is decided this long before its bar: the booking horizon, a few frames
+const rateLatch = createRateLatch({ hysteresis: SCALED_RATE_HYSTERESIS, min: SCALED_RATE_MIN, max: SCALED_RATE_MAX });
 let lastRootLadder = [];           // most recent solve's full ladder, kept for the debug overlay (survives consumption)
 let rootEstablished = false;
 let rootPhraseTracker = null;
@@ -510,6 +519,7 @@ export function initAudio() {
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
   skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }; rootKeyCounter = 0; lastRootLadder = [];
   conductOn = false; conductChord = null; conductShift = null; conductFund = 0; conductFundAt = -Infinity;
+  rhythmBeat = null; rhythmGrip = 1; rhythmBar = null; chordBarAt = -Infinity; rateLatch.unlock();
   rootEstablished = false;
   rootPhraseTracker = resetPhraseTracker(skyRoot.rootKey, currentWalkPolicy().id, skyTabu);
   recentSkyRoots = []; lastRootPolicyProposal = null; rootPolicyContext = { settled: false, currentEpoch: 0 }; lastRootDecision = null;
@@ -737,6 +747,7 @@ function noteFieldStats(items) {
   grids.sort((a, b) => a - b);
   scaledMedianGrid = grids[grids.length >> 1];
   fieldOnsetTicks = skyOnsetTicks(items.map(item => item.program), rowFundamental);
+  if (rhythmBeat) fieldAnchorTicks = skyOnsetTicks(items.map(item => item.program), false);   // what can fill an anchor: no literal 1/1
 }
 
 // Pure: ticks between sounding attacks over a set of row programs — the reciprocal of their SUMMED attack
@@ -784,6 +795,7 @@ function applyScaledRate() {
     : speedMode === SPEED_MODES.ONSET ? onsetRateToTickRate(targetOnsetRate, fieldOnsetTicks)
     : null;
   if (!derived) return;
+  if (rateLatch.locked) { rateLatch.propose(derived.ticksPerSec); return; }   // a locked groove holds the rate
   if (Math.abs(derived.ticksPerSec - ticksPerSec) / Math.max(derived.ticksPerSec, ticksPerSec) > SCALED_RATE_HYSTERESIS) {
     setTickRate(derived.ticksPerSec);
   }
@@ -810,12 +822,16 @@ export function setSpeedMode(mode, cycleSeconds) {
 // (SPEED replaces the fixed/scaled toggle — decision 9). ticks/s re-derives immediately from the current
 // field's onset gap; the readout's cycle is the derived grid/rate. Clamped to the knob's [MIN, MAX] range.
 export function setTargetOnsetRate(rate) {
-  const n = Number(rate);
+  const n = Number(rate), before = targetOnsetRate;
   targetOnsetRate = Math.max(SPEED_ONSET_MIN, Math.min(SPEED_ONSET_MAX, Number.isFinite(n) ? n : SPEED_ONSET_DEFAULT));
   speedMode = SPEED_MODES.ONSET;
   setLeadTickRate(targetOnsetRate);
   const derived = onsetRateToTickRate(targetOnsetRate, fieldOnsetTicks);
-  if (derived && audioCtx) setTickRate(derived.ticksPerSec);
+  if (rateLatch.locked) {   // the held rate moves by the knob's own factor, whatever the chord would ask for
+    if (derived) rateLatch.propose(derived.ticksPerSec);
+    const held = rateLatch.scale(targetOnsetRate / before);
+    if (held !== null) setTickRate(held);
+  } else if (derived && audioCtx) setTickRate(derived.ticksPerSec);
   return targetOnsetRate;
 }
 export function currentTargetOnsetRate() { return targetOnsetRate; }
@@ -853,7 +869,7 @@ function resetHarmonyDecisionBaseline() {
   if (!audioCtx || audioEpoch == null) return;
   const seconds = skySeconds(audioCtx.currentTime);
   chordStartedAt = seconds;
-  skyStep = chordStepIndex(seconds, chordQuantumSeconds(effectiveCycleSeconds()));
+  skyStep = chordBoundaryStep(seconds);
   lastChordExposure = { targets: [], sounded: [], missing: [], rowsPresent: false, exposed: true, complete: true, heldSeconds: 0 };
   lastSyncedChordId = null;
   leadMaskChordId = -1;
@@ -1322,6 +1338,57 @@ export function currentConduct() {
   return { on: conductOn, active: conducting(), chord: conductChord, fundamentalCents: conductFundamentalCents(), modulationCents: modulationTargetCents() };
 }
 
+// ── RHYTHM ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+function applyRhythmGate() { gridRowPlayer?.setGate(createRhythmGate(rhythmBeat, rhythmGrip)); }
+// The swap a chord change asks for lands on the bar it was decided for, if that is still ahead; otherwise the usual rule.
+function rhythmSwitchTick(absoluteTick) {
+  if (!audioCtx || conducting() || !(chordBarAt > audioCtx.currentTime)) return null;
+  return Math.max(Math.ceil(absoluteTick + 1e-7), Math.ceil(absoluteTicks(chordBarAt)));
+}
+// A beat from the taps ({ period, origin }, audio clock), or null to let go. The first one locks the tick rate; a later one
+// moves the anchors and leaves the rate alone. Letting go returns to SPEED's law.
+export function setRhythmBeat(beat) {
+  if (beat && (!audioCtx || !(beat.period > 0) || !Number.isFinite(beat.origin))) return false;
+  if (!beat && !rhythmBeat) return false;
+  const first = !!beat && !rhythmBeat;
+  rhythmBeat = beat ? createAnchorGrid({ period: beat.period, origin: beat.origin }) : null;
+  rhythmBar = rhythmBeat ? rhythmBeat.describe(rhythmBeat.slotAt(audioCtx.currentTime)).bar : null; chordBarAt = -Infinity;
+  if (first) rateLatch.lock(ticksPerSec, 0);   // the field's density arrives with its indexes (noteRhythmField)
+  else if (!beat) { rateLatch.unlock(); applyScaledRate(); }
+  if (skyStep >= 0 && audioCtx) skyStep = chordBoundaryStep(skySeconds(audioCtx.currentTime));   // a new ruler is not a boundary
+  gridRowPlayer?.setSwitchBoundary(rhythmBeat ? rhythmSwitchTick : null);
+  applyRhythmGate();
+  return true;
+}
+export function setRhythmGrip(grip) {
+  const g = Number(grip);
+  rhythmGrip = Math.max(0, Math.min(1, Number.isFinite(g) ? g : 1));
+  applyRhythmGate();
+  return rhythmGrip;
+}
+// The sounding field's chord-independent density (summed referenceDensity), from flight, once every star's index is in.
+export function noteRhythmField(density) { if (rhythmBeat) rateLatch.field(density); }
+// A rate the flight has asked for is taken on a downbeat and nowhere else.
+function stepRhythm(now) {
+  if (!rhythmBeat) return;
+  const { bar } = rhythmBeat.describe(rhythmBeat.slotAt(now));
+  if (rhythmBar !== null && bar > rhythmBar) { const rate = rateLatch.downbeat(); if (rate !== null) setTickRate(rate); }
+  rhythmBar = bar;
+}
+/** → { locked, period, grip, notesPerSec: the sky's in-chord notes/s that can fill an anchor, at the rate it runs now, delta } */
+export function currentRhythm() {
+  return { locked: !!rhythmBeat, period: rhythmBeat?.period ?? 0, grip: rhythmGrip, ticksPerSec,
+    notesPerSec: rhythmBeat && fieldAnchorTicks > 0 ? ticksPerSec / fieldAnchorTicks : 0, delta: rhythmBeat ? anchorDelta(rhythmBeat.step) : 0 };
+}
+// A performance.now() time (a MIDI or pointer event) on the audio clock, as HEARD: getOutputTimestamp pairs the sample at
+// the speakers with the wall clock, so a tap along with the sky lands where the sky sounded, output latency included.
+export function audioTimeOf(perfMs) {
+  if (!audioCtx || !Number.isFinite(perfMs)) return null;
+  const stamp = audioCtx.getOutputTimestamp?.();
+  if (stamp && Number.isFinite(stamp.contextTime) && stamp.performanceTime > 0) return stamp.contextTime + (perfMs - stamp.performanceTime) / 1000;
+  return audioCtx.currentTime - (audioCtx.outputLatency || 0) + (perfMs - performance.now()) / 1000;
+}
+
 export function currentHarmonyState() {
   return {
     source: harmonySource,
@@ -1552,6 +1619,7 @@ function syncBedDegrees(now) {
   // A played chord moves the frame every time, and the pools are folded to it by flight's next frame. Voicing the new
   // chord against the old fold would strike every note twice (heard plainly over MIDI out), so wait that frame.
   if (conducting() && bedPoolRootKey !== effectiveRoot().rootKey) return;
+  if (now < chordBarAt && !conducting()) return;   // decided ahead of its bar: the bed waits for the bar too
   const policy = currentHarmonyPolicy();
   const policyKey = harmonyPolicyDefinitionKey(policy);
   const chordChanged = lastSyncedChordId !== policyKey;
@@ -1679,6 +1747,13 @@ function effectiveCycleSeconds() {
   return speedMode !== SPEED_MODES.FIXED ? effectiveCycleSecondsFor(scaledMedianGrid, ticksPerSec) : NOMINAL_FALLBACK_CYCLE_SECONDS;
 }
 
+// Which quantize step a sky time falls in: an eighth of the cycle, or, in a groove, a bar — counted CHORD_BAR_LEAD early so
+// the change it starts is booked by the time the bar sounds.
+function chordBoundaryStep(seconds) {
+  if (!rhythmBeat) return chordStepIndex(seconds, chordQuantumSeconds(effectiveCycleSeconds()));
+  return Math.max(0, rhythmBeat.describe(rhythmBeat.slotAt(audioEpoch + seconds + CHORD_BAR_LEAD)).bar);
+}
+
 // The sky walk's chord clock (Phase 0.3). skyStep now tracks the 1/8-cycle QUANTIZE grid off the SKY
 // clock (a listening duration — the grid must not shrink when scaled speed raises the tick rate), updated
 // every tick so `atBoundary` is true only on the single tick that crosses a fresh boundary. The advance
@@ -1691,7 +1766,7 @@ function stepSkyWalk(seconds) {
   const quantumSeconds = chordQuantumSeconds(cycleSeconds);
   const escapeSeconds = chordEscapeSeconds(cycleSeconds);
   lastChordClock = { cycleSeconds, targetSeconds, quantumSeconds, escapeSeconds };
-  const step = chordStepIndex(seconds, quantumSeconds);
+  const step = chordBoundaryStep(seconds);
   if (skyStep < 0) { skyStep = step; chordStartedAt = seconds; return; }
   const atBoundary = step !== skyStep;
   skyStep = step;
@@ -1699,9 +1774,11 @@ function stepSkyWalk(seconds) {
   lastChordExposure = exposure;
   if (harmonyHold) return;
   if (conducting()) return;   // a played chord holds the walk where it is
+  if (rhythmBeat && !atBoundary) return;   // in a groove even the escape waits for the bar
   if (!shouldAdvanceChord({ complete: exposure.complete, heldSeconds: exposure.heldSeconds, targetSeconds, maxSeconds: escapeSeconds, atBoundary })) return;
   lastChordSeconds = seconds - chordStartedAt;
   chordStartedAt = seconds;
+  if (rhythmBeat) chordBarAt = rhythmBeat.timeOf(step * rhythmBeat.perBar) - anchorDelta(rhythmBeat.step);
   if (harmonySource === HARMONY_SOURCES.CHORD_WALK) {
     const audibleStars = currentField.map(it => ({ pool: it.pool, weight: it.gain }));
     const next = chooseNextChord(skyChordId, skyTabu, t => skyCoverage(t, audibleStars),
@@ -2121,6 +2198,7 @@ export function stopAudio() {
   harmonySource = DEFAULT_HARMONY_SOURCE; harmonyScale = DEFAULT_SCALE_POLICY; harmonyHold = false; rowFundamental = true;
   skyRoot = { fraction: '1/1', cents: 0, rootKey: 0 }; rootKeyCounter = 0; lastRootLadder = [];
   conductOn = false; conductChord = null; conductShift = null; conductFund = 0; conductFundAt = -Infinity;
+  rhythmBeat = null; rhythmGrip = 1; rhythmBar = null; chordBarAt = -Infinity; rateLatch.unlock();
   rootEstablished = false; rootPhraseTracker = null; recentSkyRoots = []; lastRootPolicyProposal = null;
   rootPolicyContext = { settled: false, currentEpoch: 0 }; lastRootDecision = null;
   lead = null; schedIdx = 0; schedCycle = 0; transportStart = null; leadTransportStart = null; audioEpoch = null;
@@ -2221,6 +2299,7 @@ function schedulerTick() {
   lastSchedulerTickAt = wall;
   const now = audioCtx.currentTime;
   unwireIdleRooms(now);   // quality-tier room swap: the old room, once its tail has rung out
+  guardPhase('rhythm', () => stepRhythm(now));                 // a held rate moves only on a downbeat
   guardPhase('skyWalk', () => stepSkyWalk(skySeconds(now)));   // the sky's own chord clock (no click gating)
   // Voice the bed against the CURRENT chord on the AUDIO clock, not the render frame. Membership moved behind a
   // change-gate (setField); cheap and idempotent (≤10 stars × ≤3 degrees) when field and chord are stable.

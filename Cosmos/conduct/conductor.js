@@ -1,11 +1,18 @@
-// conductor.js — the Conductor's state: MIDI in → chords → the sky (HARMONY). No DOM, no audio imports; both are hooks.
+// conductor.js — the Conductor's state: MIDI in → chords → the sky (HARMONY), and taps → a beat → the sky (RHYTHM), each
+// with its own toggle and its own input. No DOM, no audio imports; both are hooks.
 //   hooks.harmony(on)   switch the engine's override        hooks.play(chord)   a new chord
-// RHYTHM is the next step and will be its own toggle with its own input.
+//   hooks.rhythm(on)    RHYTHM switched                     hooks.beat({ period, origin })   a beat, or a better one
+//   hooks.audioTime(ms) a performance.now() time on the audio clock, or null while there is none
+// RHYTHM listens by MIDI and by tap(), so without MIDI it still works. First tap = downbeat (RULED, Avery, 2026-12-01).
 import { createChordCollector, parseMidi } from './chord-collector.js';
 import { createMidiIn } from './midi-in.js';
+import { createTapTempo } from './tempo-clock.js';
+
+// Taps this uneven (RMS, seconds and share of a beat) are not a tempo yet: they keep arriving, the beat waits.
+const TAP_SPREAD_SECONDS = 0.02, TAP_SPREAD_SHARE = 0.05;
 
 export function createConductor({ hooks, midiRequest = null, sendingTo = () => null, now = () => performance.now(),
-  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), collectorOptions = {} } = {}) {
+  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), collectorOptions = {}, rhythmMidiRequest = midiRequest } = {}) {
   const collector = createChordCollector(collectorOptions), listeners = new Set();
   let harmony = false, pending = false, note = '', timer = null, generation = 0;
   const changed = () => { for (const fn of listeners) fn(); };
@@ -26,8 +33,48 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
   }
   const midi = createMidiIn({ request: midiRequest, onMessage: message, onChange: changed, onLost: () => { collector.releaseAll(); arm(); }, sendingTo });
 
+  const tempo = createTapTempo();
+  let rhythm = false, rhythmNote = '', beat = null, rhythmGeneration = 0;
+  function tap(atMs) {
+    if (!rhythm) return false;
+    const fit = tempo.tap(hooks.audioTime(atMs) ?? NaN);
+    if (fit && fit.spread <= Math.max(TAP_SPREAD_SECONDS, TAP_SPREAD_SHARE * fit.period)) {
+      beat = { period: fit.period, origin: fit.origin };
+      hooks.beat(beat);
+    }
+    changed();
+    return true;
+  }
+  // With both toggles on one keyboard, its chords must not go on re-tapping a tempo it has already set: the pad can.
+  const sharedWithHarmony = p => harmony && !!beat && midi.heard().includes(p?.name || 'MIDI input');
+  const rhythmMidi = createMidiIn({ request: rhythmMidiRequest, onChange: changed, sendingTo,
+    onMessage: (data, at, p) => { if (parseMidi(data)?.type === 'on' && !sharedWithHarmony(p)) tap(at); } });
+
   return {
-    midi,
+    midi, rhythmMidi,
+    get rhythm() { return rhythm; },
+    get rhythmNote() { return rhythmNote; },
+    /** the beat in force ({ period, origin } on the audio clock), or null before four even taps */
+    get beat() { return beat; },
+    get taps() { return tempo.count; },
+    tap,
+    /** RHYTHM on / off. On, nothing changes until a beat is tapped. No MIDI only means tapping by hand. */
+    async setRhythm(on) {
+      const mine = ++rhythmGeneration;
+      if (!on) {
+        const was = rhythm;
+        rhythm = false; rhythmNote = ''; beat = null; tempo.reset(); rhythmMidi.disable();
+        if (was) hooks.rhythm(false);
+        changed();
+        return false;
+      }
+      if (!rhythm) { rhythm = true; rhythmNote = ''; hooks.rhythm(true); changed(); }
+      const got = await rhythmMidi.enable();
+      if (mine !== rhythmGeneration) { if (!rhythm) rhythmMidi.disable(); return rhythm; }
+      rhythmNote = got.ok ? '' : got.reason; changed();
+      return rhythm;
+    },
+    chooseRhythmInput: id => rhythmMidi.choose(id),
     get harmony() { return harmony; },
     get pending() { return pending; },
     get note() { return note; },

@@ -19,9 +19,9 @@ import { binarySearch } from './engine/oracle-core.js';
 // Phase 0 generative-music instrument: a dedicated audio layer, fully separate from the site's playback
 // engine (see cosmos-audio.js header). Cosmos owns wiring the lead voice + its live spatialization.
 import { deriveVoice, classifyLeadHarmony, setLead, setSpatial, setTickRate, transportPhase, currentSkyChord, currentHarmonyPolicy, setField, debugSkyState, stopAudio, currentSkyRoot, proposeRoot, currentTicks, currentSkySeconds, setSpeedMode, currentSpeedMode, currentModulation, currentMix, setAuditionListen, setGridSpatialField, setGridSpatialPose, setSkyPose, bedStats, gridRowVisualState, gridRowReachedAttacks, gridRowDetuneCents, setTuningStrength, currentTuningStrength, midiOutState, rowPlayerStats, setRootPolicyContext, currentFundamental, setRowPanning, setLeadLayersAudible, lastSoundedLeadOnset, setRowActiveStars, setParkMutedEngine, setReverbMode, audioDietState, forceRootChange } from './audio/cosmos-audio.js';
-import { conductPlay, currentConduct, currentSolvedRoot, currentWalkPolicy, setConductHarmony, setConductShift } from './audio/cosmos-audio.js';
+import { audioTimeOf, conductPlay, currentConduct, currentRhythm, currentSolvedRoot, currentWalkPolicy, noteRhythmField, setConductHarmony, setConductShift, setRhythmBeat, setRhythmGrip } from './audio/cosmos-audio.js';
 import { createConductor } from './conduct/conductor.js';
-import { toneMask } from './conduct/onset-index.js';
+import { referenceDensity, toneMask } from './conduct/onset-index.js';
 import { programFromIndex } from './conduct/index-program.js';
 import { planConductShift } from './conduct/conduct-modulation.js';
 import { createConductorPanel } from './ui/conductor-panel.js';
@@ -1138,7 +1138,7 @@ export function ensureFlight(canvas, hudEl) {
     gridViewEl = document.getElementById('lrc-grid-view'); connectorViewEl = document.getElementById('lrc-connector-view');
     gridBodyEl = document.getElementById('lrc-grid-body'); connectorBodyEl = document.getElementById('lrc-connector-body');
     lrcMarkEl = lrcHeadEl?.querySelector('.lrc-div-mark');
-    if (lrcEmptyEl) conductorPanel = createConductorPanel({ host: lrcEmptyEl, conductor, onSub: text => { if (!lrcEmptyEl.hidden) setCardSub(text); } });
+    if (lrcEmptyEl) conductorPanel = createConductorPanel({ host: lrcEmptyEl, conductor, rhythmState: currentRhythm, onGrip: setRhythmGrip, onSub: text => { if (!lrcEmptyEl.hidden) setCardSub(text); } });
     rhythmTitleEl = document.getElementById('lrc-rhythm-title'); rhythmSubtitleEl = document.getElementById('lrc-rhythm-subtitle');
     rhythmStateEl = document.getElementById('lrc-rhythm-state');
     metricFundamentalEl = document.getElementById('lrc-metric-fundamental'); metricOnsetsEl = document.getElementById('lrc-metric-onsets');
@@ -1360,7 +1360,8 @@ export function ensureFlight(canvas, hudEl) {
 // intentionally kept (see `bound`) so re-entering is cheap and never double-binds.
 export function stopFlight() {
   if (!started && !pool) return;
-  conductor.setHarmony(false);   // the Conductor never outlives the flight: ports closed, no chord held
+  conductor.setHarmony(false);   // the Conductor never outlives the flight: ports closed, no chord held, no beat
+  conductor.setRhythm(false);
   started = false;
   if (pool) { pool.terminate(); pool = null; }   // kill workers, timers, and queued jobs — no lingering solve
   if (rowCompiler) { rowCompiler.terminate(); rowCompiler = null; }
@@ -2064,7 +2065,8 @@ const _compileErrSeen = new Set();   // TEMP DEBUG (2.4 worker-err flood) — de
 // ══ CONDUCTOR (2026-12-01; Cosmos/docs/COSMOS_CONDUCTOR_PLAN_2026-12-01.md) ═══════════════════════════════════════
 // HARMONY: a chord played over MIDI overrides the walk / scale. Each star near the player gets a chord-independent onset
 // index (built once, off-thread), and a chord's row program is assembled from it here: a millisecond or two for the whole
-// field, where a recompile is 50–650. Off, nothing below runs and no index is kept.
+// field, where a recompile is 50–650. RHYTHM: a tapped beat gates the rows (audio/cosmos-audio.js) and puts chord changes
+// on bars, which needs the same quick programs from the walk's own chords. Both off, nothing below runs and no index is kept.
 const CONDUCT_SHIFT_MIN_MS = 1000;
 let conductShiftKey = '', conductShiftAt = -Infinity, conductorPanel = null;
 const conductor = createConductor({
@@ -2072,13 +2074,38 @@ const conductor = createConductor({
     harmony: on => {
       setConductHarmony(on);
       conductShiftKey = '';
-      if (!on && cosmos) for (const z of cosmos.zones.values()) if (z._rowAudio) z._rowAudio.index = z._rowAudio.indexError = null;
+      dropUnusedIndexes();
       markFieldDirty();
     },
+    rhythm: on => {
+      if (!on) { setRhythmBeat(null); dropUnusedIndexes(); }
+      markFieldDirty();
+    },
+    beat: beat => { if (setRhythmBeat(beat)) markSoftMembershipDirty(); },
+    audioTime: audioTimeOf,
     play: chord => { if (conductPlay(chord)) markFieldDirty(); },
   },
   sendingTo: () => midiOutState().port || null,
 });
+
+const wantsIndexes = () => conductor.harmony || conductor.rhythm;
+const playsFromIndexes = () => currentConduct().active || currentRhythm().locked;
+function dropUnusedIndexes() {
+  if (wantsIndexes() || !cosmos) return;
+  for (const z of cosmos.zones.values()) if (z._rowAudio) z._rowAudio.index = z._rowAudio.indexError = null;
+}
+
+// What the rate latch compares as the player flies: the sounding stars' density whatever the chord. Only a whole field
+// counts; with an index still to come it would read as a thinner sky.
+function noteFieldDensity(active) {
+  let density = 0;
+  for (const { z } of active) {
+    const state = z._rowAudio;
+    if (state?.index) density += referenceDensity(state.index);
+    else if (!state?.indexError) return;
+  }
+  noteRhythmField(density);
+}
 
 function requestOnsetIndex({ z, distance }, validRequestKeys) {
   const state = z._rowAudio;
@@ -2089,7 +2116,7 @@ function requestOnsetIndex({ z, distance }, validRequestKeys) {
   state.indexPending = true;
   rowCompiler.request({ op: 'index', grid: z.grid, ratioOwners: z.ratioOwners }, { key, priority: distance }).then(reply => {
     state.indexPending = false;
-    if (!started || !cosmos || cosmos.zones.get(z.grid) !== z || z._rowAudio !== state || !conductor.harmony) return;
+    if (!started || !cosmos || cosmos.zones.get(z.grid) !== z || z._rowAudio !== state || !wantsIndexes()) return;
     if (reply.cancelled) { markSoftMembershipDirty(); return; }   // a chord change cleared the queue: ask again
     state.index = reply.result;
     markSoftMembershipDirty();
@@ -2114,9 +2141,9 @@ function requestRowProgram(candidate, root, policy, selectionKey, validRequestKe
   if (!rowCompiler) return;
   if (!z._rowAudio) z._rowAudio = { program: null, programSelectionKey: '', requestKey: '', state: 'ownership-ready', compileMs: 0 };
   const state = z._rowAudio;
-  if (conductor.harmony) requestOnsetIndex(candidate, validRequestKeys);
+  if (wantsIndexes()) requestOnsetIndex(candidate, validRequestKeys);
   if (state.programSelectionKey === selectionKey) return;
-  if (currentConduct().active && !state.indexError) {
+  if (playsFromIndexes() && !state.indexError) {
     if (!state.index) return;   // coming; until then the star's old program plays on
     state.program = programFromIndex(state.index, toneMask(state.index, root.cents, policy), { selectionKey, generation: rowGeneration });
     state.programSelectionKey = selectionKey; state.requestKey = ''; state.state = 'program-ready';
@@ -2254,13 +2281,13 @@ function updateGridRowField(membershipPositions, posePositions, basis, translate
   fieldMembershipDirty = false;
   fieldSoftDirty = false;
   fieldMembershipAt = nowMs;
-  const candidates = [], conducting = currentConduct().active;
+  const candidates = [], conducting = currentConduct().active, fromIndexes = playsFromIndexes();
   for (const [grid, resting] of membershipPositions) {
     const z = cosmos.zones.get(grid);
     if (!cachedAudioCompileEligibility(z).eligible) continue;
     const position = posePositions.get(grid); if (!position) continue;
     const distance = Math.hypot(resting[0], resting[1], resting[2]);
-    candidates.push({ id: grid, z, position, distance, ready: !!z._rowAudio?.program || (conducting && !!z._rowAudio?.index) });
+    candidates.push({ id: grid, z, position, distance, ready: !!z._rowAudio?.program || (fromIndexes && !!z._rowAudio?.index) });
   }
   // ONE distance sort yields both prewarm and active. The active set used to be re-selected after
   // requestRowProgram with a re-read `candidate.ready`, but requestRowProgram only writes
@@ -2278,6 +2305,7 @@ function updateGridRowField(membershipPositions, posePositions, basis, translate
 
   rowActiveIds = new Set(selection.active.map(candidate => candidate.id));
   if (conducting) planConductModulation(selection.active, selectionKey, nowMs);
+  if (currentRhythm().locked) { noteFieldDensity(selection.active); conductorPanel?.refreshRhythmLine(); }
   setGridSpatialField(selection.active.map(candidate => ({
     id: candidate.id,
     program: candidate.z._rowAudio.program,
@@ -3594,6 +3622,7 @@ function bindControls() {
     // V → chase view: pull back behind and above the ship, and back to the cockpit. Cube only (setViewMode
     // refuses spine placement). Only what is SEEN moves — the ship keeps the controls, the hearing and the key.
     if (firstPress && k === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey) setViewMode(viewMode === 'chase' ? 'first' : 'chase');
+    if (firstPress && k === 'b' && conductor.rhythm) conductor.tap(e.timeStamp || performance.now());   // B → tap the beat
     if (firstPress && k === 'h') toggleHarmonyHold();   // H → freeze/release chord + solved root; transport keeps running
     // R → change the sky root now (hidden; Cmd/Ctrl+R stays the browser's reload)
     if (firstPress && k === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) forceRootChange();

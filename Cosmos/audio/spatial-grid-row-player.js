@@ -20,6 +20,7 @@ export const CULLED_ROW_FUNDAMENTAL_HZ = 220;
 export const CULLED_ROW_MAX_OCTAVES = 3;
 export const CULLED_ROW_MAX_HZ = CULLED_ROW_FUNDAMENTAL_HZ * (2 ** CULLED_ROW_MAX_OCTAVES);
 const CROSSFADE = 0.35;
+const GATED_FADE_IN = 0.004;        // a new deck's rise while a groove is locked
 const VOICE_RELEASE = 0.07;
 // How late an event may be and still be sounded, and what happens past that — now one exported POLICY
 // (transport-clock.js's classifyLateEvent) rather than a bare `Math.max(now, when)` in the scheduler. The
@@ -260,6 +261,8 @@ export class SpatialGridRowPlayer {
     this.voiceBudget = MAX_ROW_OSC;                 // live: setActiveStarLimit
     this.parked = false;                            // live: setParked
     this.switchTicks = ROW_SWITCH_TICKS;            // program swaps land on multiples of this (setSwitchTicks)
+    this.gate = null;                               // live: setGate (Conductor RHYTHM)
+    this.switchBoundary = null;                     // live: setSwitchBoundary
     this.enabled = false;
     this.rowFundamental = true;
     this.stars = new Map();
@@ -400,6 +403,14 @@ export class SpatialGridRowPlayer {
     this.switchTicks = Math.max(1, Math.round(Number(ticks)) || ROW_SWITCH_TICKS);
   }
 
+  // Conductor RHYTHM: (when, rawFraction) → level 0–1 for each attack about to be booked; null = every attack at full
+  // level, exactly as without it. A refused attack still advances its layer's memory (like a late one), so the gate
+  // costs that note and never changes which later notes strike.
+  setGate(gate) { this.gate = typeof gate === 'function' ? gate : null; }
+
+  // Conductor RHYTHM: (absoluteTick) → the tick a swap asked for now should land on, or null for the usual rule.
+  setSwitchBoundary(fn) { this.switchBoundary = typeof fn === 'function' ? fn : null; }
+
   setRowFundamental(enabled) {
     this.rowFundamental = enabled !== false;
     return this.rowFundamental;
@@ -531,7 +542,7 @@ export class SpatialGridRowPlayer {
       this._applyPose(star, item, now);
       const installedKey = star.currentDeck?.program.programKey;
       if (item.program && item.program.programKey !== installedKey && item.program.programKey !== star.pending?.program.programKey) {
-        const boundaryTick = Math.ceil((absoluteTick + 1e-7) / this.switchTicks) * this.switchTicks;
+        const boundaryTick = this.switchBoundary?.(absoluteTick) ?? Math.ceil((absoluteTick + 1e-7) / this.switchTicks) * this.switchTicks;
         star.pending = { program: item.program, boundaryTick };
       }
     }
@@ -633,8 +644,11 @@ export class SpatialGridRowPlayer {
     deck.gain.connect(star.filter);
     deck.startTime = switchTime;
     this._syncCursor(deck, pending.boundaryTick);
+    // Under a groove the first note of a new chord is the downbeat: a fade-in would swallow it. The deck is silent until
+    // its own first attack either way, so there is nothing to hide.
+    const fadeIn = this.gate ? GATED_FADE_IN : CROSSFADE;
     deck.gain.gain.setValueAtTime(0.0001, switchTime);
-    deck.gain.gain.linearRampToValueAtTime(1, switchTime + CROSSFADE);
+    deck.gain.gain.linearRampToValueAtTime(1, switchTime + fadeIn);
     if (star.currentDeck) {
       const old = star.currentDeck;
       old.gain.gain.cancelScheduledValues(switchTime);
@@ -806,6 +820,8 @@ export class SpatialGridRowPlayer {
           if (deck.program.repeatCull && deck.lastToneByLayer.get(action.layer) === action.rawFraction) continue;
           deck.lastToneByLayer.set(action.layer, action.rawFraction);
           if (!sounding) continue;   // audibly late — the memory advanced, the note does not sound
+          const level = this.gate ? this.gate(when, action.rawFraction) : 1;
+          if (!(level > 0)) continue;   // off the groove — the memory advanced, nothing is cut or stolen for it
           // Worker-precomputed gap (eventGaps[event.gapBase + ai]) — the forward/wrap scan that was O(E)
           // per onset. Fall back to the live scan only for a program without the table (e.g. a test fixture).
           const gapTicks = eventGaps
@@ -813,7 +829,7 @@ export class SpatialGridRowPlayer {
             : nextRowLayerGapTicks(events, deck.cursorEvent, action, grid, deck.program.repeatCull);
           // Math.max clamps by at most LATE_CLAMP_TOLERANCE_SECONDS now (12ms — under the threshold where
           // two attacks are separately articulated), so this can no longer stack a spread into a flam.
-          this._startVoice(deck, action, Math.max(now, when), gapTicks / ticksPerSecond);
+          this._startVoice(deck, action, Math.max(now, when), gapTicks / ticksPerSecond, level);
         }
       }
       deck.cursorEvent++;
@@ -821,10 +837,14 @@ export class SpatialGridRowPlayer {
     }
   }
 
-  _startVoice(deck, action, when, gapSeconds = Infinity) {
+  _startVoice(deck, action, when, gapSeconds = Infinity, level = 1) {
     const frequencyHz = culledGridRowFrequency(action.rawRatio);
     if (frequencyHz === null) return;
     const envelopePlan = rowEnvelopePlan(gapSeconds, this.ctx.sampleRate);
+    if (level < 1) {
+      envelopePlan.peak = Math.max(ROW_ENV_FLOOR * 1.01, envelopePlan.peak * level);
+      envelopePlan.sustain = Math.max(ROW_ENV_FLOOR, envelopePlan.sustain * level);
+    }
     if (!envelopePlan.render) return;
     this._releaseLayer(deck, action.layer, when, VOICE_RELEASE);
     if (!this._claimToneVoice(deck, action, when)) return;
@@ -866,9 +886,9 @@ export class SpatialGridRowPlayer {
       star.visualLives.push(voice.visualLife);
       // harmonyKey is the program's own selection key, forwarded as an opaque label — this module stays
       // harmony-blind. The constellation holds its figure until a note sounded under a NEW harmony arrives.
-      star.visualAttacks.push({ when, strength: 1, ownerKey, frequencyHz, harmonyKey: deck.program.selectionKey ?? null });
+      star.visualAttacks.push({ when, strength: level, ownerKey, frequencyHz, harmonyKey: deck.program.selectionKey ?? null });
     }
-    this.midiBridge?.note(frequencyHz, when, endAt - when, this.stars.get(deck.program.grid)?.gain.gain.value ?? 1);
+    this.midiBridge?.note(frequencyHz, when, endAt - when, (this.stars.get(deck.program.grid)?.gain.gain.value ?? 1) * level);
     const soundedCents = deck.centsByFraction?.get(action.fraction);
     if (Number.isFinite(soundedCents)) this.soundedTones.set(action.fraction, { cents: soundedCents, when });
     this.logicalVoiceCount += plan.cost;
