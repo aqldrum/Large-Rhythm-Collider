@@ -3627,7 +3627,7 @@ function bindControls() {
   }, true);
   window.addEventListener('keydown', onFlightKey);
   function onFlightKey(e) {
-    if (M.mode !== 'flight' || textEntry(e.target)) return;
+    if (M.mode !== 'flight' || (textEntry(e.target) && !e.target.dataset?.flightKeys)) return;   // text fields keep their keys, except the Travel box (see travel-panel.js)
     const k = e.key.toLowerCase();
     // A control reached by KEYBOARD keeps the keys it uses itself: Space/arrows, and every key for a select.
     const own = heldControl();

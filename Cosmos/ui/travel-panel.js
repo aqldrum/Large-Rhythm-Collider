@@ -211,13 +211,23 @@ export function createTravelPanel({ button, panel, hooks }) {
   });
   pad.addEventListener('pointerdown', tap);
   fine.addEventListener('input', placeTake);
+  // The box keeps only the keys that write a destination (digits and their separators, editing keys, and
+  // Cmd/Ctrl shortcuts like paste). Every other key goes on to the flight, so WASD/QE, the arrows, Space, V, M…
+  // all still work while a destination is being set — flight-view reads `data-flight-keys` to allow that.
+  // Digits are the exception to the rule above: they type here, and no longer toggle the Web slots.
+  input.dataset.flightKeys = '1';
+  const BOX_KEYS = new Set(['Backspace', 'Delete', 'Enter', 'Tab', 'Home', 'End']);
   input.addEventListener('keydown', e => {
-    e.stopPropagation();   // typing never reaches the flight or the page behind it
-    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
-    else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[a-z]$/i.test(e.key)) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); return; }
+    const chord = e.metaKey || e.ctrlKey || e.altKey;
+    if (chord || BOX_KEYS.has(e.key)) { e.stopPropagation(); return; }
+    if (/^[a-z]$/i.test(e.key)) {
       e.preventDefault();   // letters are never part of a destination
-      if (e.key.toLowerCase() === 't' && !e.repeat) setOpen(false);   // T toggles the panel, from inside the box too
+      if (e.key.toLowerCase() === 't') { e.stopPropagation(); if (!e.repeat) setOpen(false); }   // T toggles the panel, from inside the box too
+      return;               // any other letter flies on
     }
+    if (e.key === ' ' || e.key.startsWith('Arrow')) return;   // boost and steering, as in flight
+    if (e.key.length === 1) e.stopPropagation();              // digits and punctuation are typed here
   });
   form.addEventListener('submit', e => { e.preventDefault(); travel(); });
   panel.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
