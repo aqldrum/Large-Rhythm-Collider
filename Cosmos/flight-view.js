@@ -35,7 +35,7 @@ import { railParams } from './ui/rail-params.js';
 // investigation (motion → main-thread jank → late events clamped into a flam → MIDI channel steals).
 import { audioTelemetry, formatLive, formatTable } from './audio/audio-telemetry.js';
 import { sampleRecovery } from './audio/recovery-timing.js';   // TEMP DEBUG (Phase 2.4) — remove with the module
-import { AUDIO_MODES, CULLED_ROW_MAX_VOICES_PER_TONE, ROW_ACTIVE_STARS, ROW_PREWARM_STARS, ROW_RADIUS, ROW_CONSONANCE_CENTS, ROW_MAX_PLAYBACK_ONSETS, audioCompileEligibility, chooseSpatialRows, harmonicSelectionKey, selectedOwnerFractions } from './audio/cosmos-grid-audio-core.js';
+import { AUDIO_MODES, CULLED_ROW_MAX_VOICES_PER_TONE, ROW_ACTIVE_STARS, ROW_PREWARM_STARS, ROW_RADIUS, ROW_CONSONANCE_CENTS, ROW_MAX_PLAYBACK_ONSETS, audioCompileEligibility, playableOwners, chooseSpatialRows, harmonicSelectionKey, selectedOwnerFractions } from './audio/cosmos-grid-audio-core.js';
 import { rootPolicyStableKey } from './audio/harmony-policy.js';
 import { ProgramWorkerPool } from './engine/program-worker-pool.js';
 import { toAudioListenerPosition } from './audio/spatial-audio-frame.js';
@@ -2122,7 +2122,7 @@ function requestOnsetIndex({ z, distance }, validRequestKeys) {
   validRequestKeys.add(key);
   if (state.indexPending) return;
   state.indexPending = true;
-  rowCompiler.request({ op: 'index', grid: z.grid, ratioOwners: z.ratioOwners }, { key, priority: distance }).then(reply => {
+  rowCompiler.request({ op: 'index', grid: z.grid, ratioOwners: playableOwners(z.ratioOwners) }, { key, priority: distance }).then(reply => {
     state.indexPending = false;
     if (!started || !cosmos || cosmos.zones.get(z.grid) !== z || z._rowAudio !== state || !wantsIndexes()) return;
     if (reply.cancelled) { markSoftMembershipDirty(); return; }   // a chord change cleared the queue: ask again
@@ -2164,11 +2164,12 @@ function requestRowProgram(candidate, root, policy, selectionKey, validRequestKe
   if (state.requestKey === requestKey && state.state === 'program-compiling') return;
   state.requestKey = requestKey;
   state.state = 'program-compiling';
-  const selectedFractions = selectedOwnerFractions(z.ratioOwners, root.cents, policy, ROW_CONSONANCE_CENTS);
+  const owners = playableOwners(z.ratioOwners);   // over-cap rhythms never reach the compiler (their ratios are silent here)
+  const selectedFractions = selectedOwnerFractions(owners, root.cents, policy, ROW_CONSONANCE_CENTS);
   const zoneIdentity = z;
   rowCompiler.request({
     grid: z.grid,
-    ratioOwners: z.ratioOwners,
+    ratioOwners: owners,
     abundance: z.abundance,
     selectedFractions,
     selectionKey,

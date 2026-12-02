@@ -16,7 +16,7 @@ import {
   AUDIO_MODES, CULLED_ROW_MAX_VOICES_PER_TONE, RHYTHM_VOICE_WAVEFORM,
   ROW_ACTIVE_STARS, ROW_PREWARM_STARS, ROW_RADIUS, ROW_MAX_COMPOSITE_ONSETS,
   audioCompileEligibility, buildRowScheduleTables, chooseSpatialRows, compileGridAudioProgram,
-  harmonicSelectionKey, ownerChordMatch, selectedOwnerFractions,
+  harmonicSelectionKey, ownerChordMatch, playableOwners, selectedOwnerFractions,
 } from '../audio/cosmos-grid-audio-core.js';
 
 let PASS = true;
@@ -72,6 +72,18 @@ check('only all-shards-finalized ownership is compiler eligible',
 const finalized = { state: 'solved', monster: false, shardsTotal: 1, shardsDone: 1 };
 check('a rhythm past the composite-onset cap is skipped as too-dense (interim OOM guard)',
   audioCompileEligibility({ ...finalized, ratioOwners: [{ fraction: '1/1', cents: 0, key: 'drone', layers: [ROW_MAX_COMPOSITE_ONSETS + 1], layerSum: ROW_MAX_COMPOSITE_ONSETS + 1 }] }).reason === 'too-dense');
+{
+  // Per rhythm, not per star (2026-12-02): one over-cap owner no longer silences the whole star.
+  const dense = { fraction: '3/2', cents: 701.955, key: 'dense', layers: [ROW_MAX_COMPOSITE_ONSETS + 1], layerSum: ROW_MAX_COMPOSITE_ONSETS + 1 };
+  const light = { fraction: '1/1', cents: 0, key: 'light', layers: [3, 2], layerSum: 5 };
+  const mixed = [light, dense], verdict = audioCompileEligibility({ ...finalized, ratioOwners: mixed });
+  check('a star with one over-cap rhythm still plays, and says how many it dropped', verdict.eligible && verdict.droppedOwners === 1);
+  check('only the over-cap rhythm is dropped from its playback', playableOwners(mixed).length === 1 && playableOwners(mixed)[0] === light);
+  check('…and its ratio never reaches the selection', !selectedOwnerFractions(playableOwners(mixed), 0, [0, 7], 15).includes('3/2') && selectedOwnerFractions(mixed, 0, [0, 7], 15).includes('3/2'));
+  const clean = [light];
+  check('nothing over the cap → the very same owners array (no copy, caches keep their keys)', playableOwners(clean) === clean && playableOwners(mixed) === playableOwners(mixed));
+  check('a missing layerSum fails open', playableOwners([{ fraction: '1/1', cents: 0 }]).length === 1);
+}
 check('a huge-LCM zone from small coprime layers stays eligible (cap is on onsets, not grid/LCM)',
   audioCompileEligibility({ ...finalized, ratioOwners: [{ fraction: '1/1', cents: 0, key: 'coprime', layers: [5, 7, 11, 13], layerSum: 36 }] }).eligible);
 
@@ -645,7 +657,7 @@ const page = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
 const style = readFileSync(new URL('../../style.css', import.meta.url), 'utf8');
 const voiceRenderer = readFileSync(new URL('../../Audio/voices/voice.js', import.meta.url), 'utf8');
 check('compiler is a dedicated worker receiving compact finalized ownership',
-  worker.includes('compileGridAudioProgram') && flight.includes('ProgramWorkerPool') && flight.includes('ratioOwners: z.ratioOwners'));
+  worker.includes('compileGridAudioProgram') && flight.includes('ProgramWorkerPool') && flight.includes('const owners = playableOwners(z.ratioOwners)') && flight.includes('ratioOwners: owners,'));   // only the playable owners (per-rhythm cap)
 check('main scheduler only schedules precompiled row programs',
   audio.includes('gridRowPlayer?.tick') && !player.includes('buildGridCull2Readout') && !player.includes('ratioOwners'));
 check('every Cosmos dry/wet path reaches the destination through a master trim then a fast safety limiter',

@@ -28,6 +28,24 @@ export const ROW_SWITCH_TICKS = 16;
 // a huge LCM from small coprime layers is cheap and must stay eligible. 20000 onsets/cycle is already far
 // past any perceptible rhythm, so this only excludes drone-dense zones. Tunable; the real fix is streaming.
 export const ROW_MAX_COMPOSITE_ONSETS = 20000;
+
+// PER-RHYTHM, NOT PER-STAR (2026-12-02). The cap used to exclude a whole star when ANY of its ratio owners passed
+// it, and the far reaches went dark: measured on the real owner solve, it silenced 11% of stars at grids 60–80k,
+// ~20% at 150–500k and 43% at 1.0–1.2M, while the over-cap owners themselves carried 0.1–0.9% of the ratios. Now
+// only those owners are dropped from the star's playback (their ratios are silent in that star); the star is
+// gated only when every owner is over. ratioOwners arrays are replaced on change, never mutated, so the filtered
+// list is cached by reference and is the SAME array when nothing is dropped.
+const playableCache = new WeakMap();
+export function playableOwners(ratioOwners) {
+  if (!Array.isArray(ratioOwners)) return [];
+  let kept = playableCache.get(ratioOwners);
+  if (!kept) {
+    const filtered = ratioOwners.filter(owner => !((Number(owner?.layerSum) || 0) > ROW_MAX_COMPOSITE_ONSETS));   // missing layerSum fails open
+    kept = filtered.length === ratioOwners.length ? ratioOwners : filtered;
+    playableCache.set(ratioOwners, kept);
+  }
+  return kept;
+}
 // Onset ceiling for the RHYTHM-CARD inspector/audition only — NOT the flight scene. Building a card's
 // composite model (deriveSelectedRhythmModel) and auditioning it (deriveVoice → lead) are each O(onsets),
 // so a very dense clicked rhythm freezes the page synchronously. Above this onset load the card refuses to
@@ -73,13 +91,15 @@ export function audioCompileEligibility(zone) {
   if (!Number.isInteger(zone.shardsTotal) || zone.shardsTotal <= 0) return { eligible: false, reason: 'no-final-shards' };
   if (zone.shardsDone !== zone.shardsTotal) return { eligible: false, reason: 'partial-ownership' };
   if (!Array.isArray(zone.ratioOwners) || !zone.ratioOwners.length) return { eligible: false, reason: 'no-ratio-owners' };
-  // Interim OOM cap: skip a zone whose densest rhythm would materialize more composite onsets than the
-  // worker can hold. Fold for the max layerSum (never spread — that was the huge-grid stack-overflow bug).
-  // A missing layerSum reads as 0 (fail open: don't wrongly exclude an owner that predates the field).
-  let maxLayerSum = 0;
-  for (const owner of zone.ratioOwners) { const s = Number(owner?.layerSum) || 0; if (s > maxLayerSum) maxLayerSum = s; }
-  if (maxLayerSum > ROW_MAX_COMPOSITE_ONSETS) return { eligible: false, reason: 'too-dense', maxLayerSum };
-  return { eligible: true, reason: 'ownership-ready' };
+  // Interim OOM cap, per rhythm (playableOwners): a star is gated only when NONE of its owners fits. Fold for the
+  // max layerSum (never spread — that was the huge-grid stack-overflow bug). A missing layerSum reads as 0.
+  const playable = playableOwners(zone.ratioOwners), droppedOwners = zone.ratioOwners.length - playable.length;
+  if (!playable.length) {
+    let maxLayerSum = 0;
+    for (const owner of zone.ratioOwners) { const s = Number(owner?.layerSum) || 0; if (s > maxLayerSum) maxLayerSum = s; }
+    return { eligible: false, reason: 'too-dense', maxLayerSum };
+  }
+  return { eligible: true, reason: 'ownership-ready', droppedOwners };
 }
 
 // Movement-based selection. Prewarming is purely nearest-by-true-3D-distance; active membership adds
