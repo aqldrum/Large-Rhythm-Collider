@@ -439,12 +439,30 @@ function swapLeadVoiceInstrument(v, now) {
   });
 }
 
+// RENDER-RATE CAP (2026-12-02): an AudioContext renders at the output device's rate unless told otherwise. An
+// interface set to 192 kHz (a Scarlett 2i2 here) made every voice, filter and both convolvers do ~4× the work of
+// 48 kHz, which overran the render deadline the moment the sky started: Cosmos and every other app on that device
+// crackled, and Chrome could drop the stream to silence. Above the cap, the context is rebuilt at 48 kHz and the
+// browser resamples the finished mix to the device — one cheap resampler instead of 4× the graph.
+const MAX_RENDER_RATE = 48000;
+function createCappedContext() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctor({ latencyHint: 'playback' });
+  if (!(ctx.sampleRate > MAX_RENDER_RATE)) return ctx;
+  try {
+    const capped = new Ctor({ latencyHint: 'playback', sampleRate: MAX_RENDER_RATE });
+    console.info(`[cosmos audio] device runs at ${ctx.sampleRate} Hz; rendering at ${capped.sampleRate} Hz`);
+    ctx.close().catch(() => {});
+    return capped;
+  } catch { return ctx; }   // a browser that refuses an explicit rate keeps the device rate
+}
+
 export function initAudio() {
   if (audioCtx && audioCtx.state !== 'closed') return;   // idempotent; also tolerates re-init after stopAudio()
   // latencyHint 'playback': the browser hands the audio thread bigger blocks, so a slow or throttling machine
   // doesn't miss render deadlines (a miss is an audible crackle). Everything is scheduled SCHEDULE_AHEAD
   // (250 ms) ahead anyway; the cost is only a few tens of ms more latency on live knob/mute changes.
-  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
+  audioCtx = createCappedContext();
   pannerNode = audioCtx.createStereoPanner();
   // Lead round-off: the audition voice was the only path with no filter and no reverb — a raw triangle
   // stack straight into the limiter. One shared lowpass rolls the fizzy upper partials off the whole lead
