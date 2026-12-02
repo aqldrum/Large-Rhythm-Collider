@@ -14,7 +14,7 @@ import { classifyLateEvent, LATE_CLAMP_TOLERANCE_SECONDS } from './transport-clo
 import { getRecipe as presetRecipe, DEFAULT_INSTRUMENT } from '../../Audio/voices/recipes.js';
 import { planVoice } from '../../Audio/voices/plan.js';
 import { createInstrumentVoice } from '../../Audio/voices/voice.js';
-import { DRUM_INSTRUMENT, DRUM_PEAK, createFlamGuard, drumAccent, drumCost, drumHitSpec, playNodeDrum } from './node-drums.js';
+import { DRUM_INSTRUMENT, DRUM_PEAK, createFlamGuard, drumAccent, drumCost, drumGuardMs, drumHitSpec, playNodeDrum } from './node-drums.js';
 
 const LAYERS = new Set(['A', 'B', 'C', 'D']);
 export const CULLED_ROW_FUNDAMENTAL_HZ = 220;
@@ -799,15 +799,18 @@ export class SpatialGridRowPlayer {
     this.drumBatch = [];
     if (this.parked) return;   // rows parked at the bed end of MIX: drums are row voices too
     const recipe = presetRecipe(DRUM_INSTRUMENT, 'row');
+    const guardMs = drumGuardMs(this.drumBeat);   // the guard tightens with the tapped tempo
     for (const { deck, hit, when, level } of batch) {
       const star = this.stars.get(deck.program.grid);
       if (!star) continue;
       const rowHz = culledGridRowFrequency(hit.rawRatio);
-      const spec = drumHitSpec({ freq: rowHz, layer: hit.layer, dev: hit.dev });
+      const rate = this.flamGuard.rate(when);   // the sky's drum hits/s: shortens tails and lifts the fold at speed
+      this.stats.drumRate = rate;
+      const spec = drumHitSpec({ freq: rowHz, layer: hit.layer, dev: hit.dev, rate });
       if (!spec) continue;
       const plan = planVoice(recipe, { role: 'row', baseFreq: spec.freq, timing: {}, sampleRate: this.ctx.sampleRate });
       if (this.logicalVoiceCount + drumCost(plan, spec, true) > (this.voiceBudget ?? MAX_ROW_OSC)) { this.stats.drumBudgetMisses = (this.stats.drumBudgetMisses || 0) + 1; continue; }
-      const full = this.flamGuard.strike(when);
+      const full = this.flamGuard.strike(when, guardMs);
       const accent = drumAccent(when, this.drumBeat), peak = DRUM_PEAK * level * accent, at = Math.max(now, when);
       const handle = playNodeDrum({ ctx: this.ctx, destination: deck.gain, plan, spec, when: at, peak, full });
       // A drum lights its star (and its rhythm's bloom node) like a tone does, coloured by its ratio's row pitch, but it is

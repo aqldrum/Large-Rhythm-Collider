@@ -23,7 +23,17 @@ export const DRUM_SOUND = Object.freeze({
   noise: 1.5,          // hand slap level (× the body's peak, × SLAP_GAIN)
   noiseMs: 35.5,
   noiseBand: 11.6,     // slap bandpass centre, × the drum's pitch
-  flamGuardMs: 68,     // a hit this soon after the previous drum is struck plain: body only, no slap, no blip
+  flamGuardMs: 68,     // a hit this soon after the previous drum is struck plain: body only, no slap, no blip (the slow-tempo ceiling)
+  // ── speed (2026-12-02): a fast tap dissolved into mud: long low tails piling up, and the fixed guard stripping the
+  //    transients that articulate them. Starting guesses for the ear, not lab-tuned yet.
+  guardSlotFrac: 0.4,  // with a tapped beat the guard is this × the slot length…
+  guardMinMs: 20,      // …clamped to [guardMinMs, flamGuardMs]
+  maxOverlap: 4,       // a hit's decay (its ramp to −80 dB) is cut to maxOverlap / the sky's drum rate. The ramp is audible for
+                       // about its first quarter (−20 dB), so 4 ≈ one audible tail at a time; slower than 8 hits/s it never binds
+  minDecayMs: 40,      // …but never shorter than this (still a drum, not a click)
+  rateWindowMs: 1000,  // the drum rate is the sky's hits over this window
+  liftRateLo: 8,       // hits/s where the fold ceiling starts to rise…
+  liftRateHi: 24,      // …and where it has risen an octave (each drum flips up one octave as the ceiling passes it)
   lpHarm: 32,          // mute filter at this × pitch; 32 = open (Avery left it open)
   lpDistance: 1,
   accent: 0.74,        // downbeat 1, beat .8, 8th .6, 16th .45, off-grid .35, scaled by this
@@ -72,20 +82,38 @@ export function drumEventsFromIndex(index, distances) {
   return events;
 }
 
-/** one hit's sound from its pitch (Hz, the row register), layer and distance from its chord tone */
-export function drumHitSpec({ freq: rowFreq, layer = 'A', dev = TONE_WINDOW }, s = DRUM_SOUND) {
+/** 0..1: how far the sky's drum rate (hits/s) has lifted the fold ceiling — 0 at or below liftRateLo, 1 (an octave) at liftRateHi */
+export function drumLift(rate, s = DRUM_SOUND) {
+  if (!(rate > s.liftRateLo) || !(s.liftRateHi > s.liftRateLo)) return 0;
+  return clamp(Math.log2(rate / s.liftRateLo) / Math.log2(s.liftRateHi / s.liftRateLo), 0, 1);
+}
+
+/** the flam guard (ms) for a tapped beat: guardSlotFrac × the slot, clamped to [guardMinMs, flamGuardMs]; no beat → flamGuardMs */
+export function drumGuardMs(beat, s = DRUM_SOUND) {
+  if (!(beat?.step > 0)) return s.flamGuardMs;
+  return clamp(beat.step * 1000 * s.guardSlotFrac, Math.min(s.guardMinMs, s.flamGuardMs), s.flamGuardMs);
+}
+
+/**
+ * one hit's sound from its pitch (Hz, the row register), layer and distance from its chord tone. `rate` is the sky's drum
+ * rate (hits/s, the flam guard's): above liftRateLo the fold ceiling rises toward an octave, and the decay is cut to
+ * maxOverlap / rate (never under minDecayMs). rate 0 is the lab sound exactly.
+ */
+export function drumHitSpec({ freq: rowFreq, layer = 'A', dev = TONE_WINDOW, rate = 0 }, s = DRUM_SOUND) {
   if (!(rowFreq > 0)) return null;
   let freq = rowFreq;
-  const fold = Math.max(20, s.foldHz);
+  const fold = Math.max(20, s.foldHz) * 2 ** drumLift(rate, s);
   while (freq > fold) freq /= 2;
   const i = Math.max(0, LAYER_NAMES.indexOf(layer));
   freq *= 2 ** Math.round(((i - 1.5) / 1.5) * s.layerSpread);
   const t = clamp((dev - TONE_WINDOW) / (FRAME_EDGE - TONE_WINDOW), 0, 1);
   const harm = s.lpHarm >= 32 ? Infinity : lerp(s.lpHarm, 1, t * s.lpDistance);
+  const labDecay = lerp(s.decayNearMs, s.decayFarMs, t ** Math.max(0.05, s.curve)) / 1000;
+  const overlapDecay = rate > 0 && s.maxOverlap > 0 ? Math.max(s.minDecayMs / 1000, s.maxOverlap / rate) : Infinity;
   return {
     freq,
     attack: Math.max(0.0005, s.attackMs / 1000),
-    decay: Math.max(0.005, lerp(s.decayNearMs, s.decayFarMs, t ** Math.max(0.05, s.curve)) / 1000),
+    decay: Math.max(0.005, Math.min(labDecay, overlapDecay)),
     blipRatio: 2 ** (s.blipSemis / 12), blip: Math.max(0.002, s.blipMs / 1000),
     noise: s.noise, noiseSeconds: Math.max(0.001, s.noiseMs / 1000), noiseHz: freq * s.noiseBand,
     lpHz: Number.isFinite(harm) ? freq * harm : Infinity,
@@ -104,18 +132,27 @@ export function drumAccent(when, beat, amount = DRUM_SOUND.accent) {
 
 /**
  * The flam guard over the whole sky: remembers recent drum onsets and says whether one is a full strike. A hit within
- * flamGuardMs after the previous sounding drum (any star, any layer, the same instant included) is struck plain. Hits
+ * the guard after the previous sounding drum (any star, any layer, the same instant included) is struck plain. Hits
  * are asked about in the order they are booked; one booked out of time order is measured against the nearest earlier.
+ * strike(when, ms) takes the guard per hit (drumGuardMs of the tapped beat); rate(when) is the sky's drum hits/s over
+ * the window before `when`, from the same memory.
  */
-export function createFlamGuard(guardMs = DRUM_SOUND.flamGuardMs, keepSeconds = 1) {
+export function createFlamGuard(guardMs = DRUM_SOUND.flamGuardMs, keepSeconds = Math.max(1, DRUM_SOUND.rateWindowMs / 1000)) {
   let recent = [];
   return {
-    strike(when) {
+    strike(when, ms = guardMs) {
       let previous = -Infinity;
       for (const t of recent) if (t <= when && t > previous) previous = t;
       recent.push(when);
       if (recent.length > 64) recent = recent.filter(t => t > when - keepSeconds);
-      return !(when - previous < Math.max(0, guardMs) / 1000);
+      return !(when - previous < Math.max(0, ms) / 1000);
+    },
+    rate(when, windowSeconds = DRUM_SOUND.rateWindowMs / 1000) {
+      const w = Math.min(windowSeconds, keepSeconds);
+      if (!(w > 0)) return 0;
+      let n = 0;
+      for (const t of recent) if (t <= when && t > when - w) n++;
+      return n / w;
     },
     reset() { recent = []; },
   };

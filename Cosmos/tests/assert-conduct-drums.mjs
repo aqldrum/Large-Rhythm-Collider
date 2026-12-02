@@ -2,7 +2,7 @@
 // chord's pitch classes), their hits from the onset index, Avery's lab sound, the flam guard, the row scheduler booking and
 // striking them under the same gate, the budget, the Conductor's switch, and the wiring.
 import { readFileSync } from 'node:fs';
-import { DRUM_PEAK, DRUM_SOUND, createFlamGuard, drumAccent, drumDistances, drumEventsFromIndex, drumHitSpec } from '../audio/node-drums.js';
+import { DRUM_PEAK, DRUM_SOUND, createFlamGuard, drumAccent, drumDistances, drumEventsFromIndex, drumGuardMs, drumHitSpec, drumLift } from '../audio/node-drums.js';
 import { buildOnsetIndex, maskedActions, toneMask } from '../conduct/onset-index.js';
 import { programFromIndex } from '../conduct/index-program.js';
 import { createConductor } from '../conduct/conductor.js';
@@ -87,6 +87,28 @@ console.log('\n  The flam guard');
   check('a hit booked out of order is measured against the nearest earlier one', seq[4] && seq[5]);
   const z = createFlamGuard(0);
   check('guard 0 strikes everything full', z.strike(1) && z.strike(1));
+}
+
+console.log('\n  At speed (2026-12-02)');
+{
+  const g = createFlamGuard(68);
+  for (let i = 0; i < 20; i++) g.strike(i * 0.05);
+  check('the guard measures the sky’s drum rate over the last second', Math.abs(g.rate(0.99) - 20) < 1e-9 && g.rate(5) === 0, `${g.rate(0.99)} hits/s`);
+  const lone = createFlamGuard(68);
+  check('a per-hit guard overrides the default', lone.strike(0) && lone.strike(0.03, 20) && !lone.strike(0.04, 20) === true);
+  const step = p => createAnchorGrid({ period: p, origin: 0 });
+  check('the guard is 0.4 × the tapped slot, inside [20, 68] ms; no beat → 68',
+    Math.abs(drumGuardMs(step(0.5)) - 50) < 1e-9 && drumGuardMs(step(1)) === 68 && drumGuardMs(step(0.2)) === 20 && drumGuardMs(null) === 68);
+  const lab = drumHitSpec({ freq: 440, layer: 'B', dev: 15 }), slow = drumHitSpec({ freq: 440, layer: 'B', dev: 15, rate: 8 });
+  check('rate 0 or a slow sky is the lab sound', lab.decay === slow.decay && lab.freq === slow.freq && Math.abs(slow.decay - 0.428) < 1e-9);
+  const busy = drumHitSpec({ freq: 440, layer: 'B', dev: 15, rate: 20 });
+  check('a busy sky cuts each decay to 4 / rate', Math.abs(busy.decay - 0.2) < 1e-9, `${busy.decay * 1000} ms at 20 hits/s`);
+  check('…never under 40 ms, and never longer than the lab’s own decay',
+    Math.abs(drumHitSpec({ freq: 440, layer: 'B', dev: 15, rate: 200 }).decay - 0.04) < 1e-9 && Math.abs(drumHitSpec({ freq: 440, layer: 'B', dev: 50, rate: 10 }).decay - 0.098) < 1e-9);
+  check('the fold lift: none to 8 hits/s, an octave by 24, halfway (log) between', drumLift(8) === 0 && drumLift(24) === 1 && drumLift(100) === 1 && Math.abs(drumLift(Math.sqrt(8 * 24)) - 0.5) < 1e-9);
+  check('at full lift each drum flips up one octave; the layer kit is kept',
+    Math.abs(drumHitSpec({ freq: 440, layer: 'A', dev: 20, rate: 24 }).freq - 110) < 1e-9 && Math.abs(drumHitSpec({ freq: 440, layer: 'D', dev: 20, rate: 24 }).freq - 1760) < 1e-9);
+  check('…and a pitch the raised ceiling still clears stays put', Math.abs(drumHitSpec({ freq: 200, layer: 'C', dev: 20, rate: 24 }).freq - 400) < 1e-9);
 }
 
 // A row player with a stub AudioContext: enough to book and strike drums through the real methods.
