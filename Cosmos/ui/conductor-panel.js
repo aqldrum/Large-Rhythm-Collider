@@ -40,7 +40,10 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   pad.type = 'button'; pad.setAttribute('aria-label', 'Tap the beat');
   grip.type = 'range'; grip.min = '0'; grip.max = '1'; grip.step = '0.01'; grip.value = '1'; grip.setAttribute('aria-label', 'Grip: how much of the sky follows the beat');
   gripRow.append(el('span', '', 'Grip'), grip);
-  rhythmControls.append(pad, gripRow, rhythmInputRow);
+  const [drumsToggle, drumsToggleState] = makeToggle('Drums');
+  drumsToggle.classList.add('conduct-drums');
+  drumsToggle.title = 'The ratios just outside the chord’s tones strike as muted drums, on your beat';
+  rhythmControls.append(pad, gripRow, drumsToggle, rhythmInputRow);
   const hint = el('p', 'conduct-hint', 'Select a star, web, or bloom node to inspect.');
   host.replaceChildren(toggle, chordEl, line, inputRow, rhythmToggle, rhythmLine, rhythmControls, hint);
 
@@ -74,6 +77,9 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
     rhythmToggle.setAttribute('aria-pressed', String(rhythm)); rhythmToggle.classList.toggle('on', rhythm);
     rhythmToggleState.textContent = said.state;
     rhythmControls.hidden = !rhythm; rhythmInputRow.hidden = !rhythmMidi.inputs().length;
+    const drums = conductor.drums;
+    drumsToggle.setAttribute('aria-pressed', String(drums)); drumsToggle.classList.toggle('on', drums);
+    drumsToggleState.textContent = drums ? (conductor.beat ? 'ON' : 'WAITS FOR BEAT') : 'OFF';
     refreshInputs(rhythmSelect, rhythmMidi);
     onSub(!rhythm ? text.sub : harmony || pending ? `${text.sub} · ${said.sub}` : said.sub);
   }
@@ -82,6 +88,8 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   select.addEventListener('change', () => { conductor.chooseInput(select.value); select.blur(); refresh(); });   // hand the keys back to the flight
   rhythmToggle.addEventListener('mousedown', e => e.preventDefault());
   rhythmToggle.addEventListener('click', () => { if (!conductor.rhythm) { grip.value = '1'; onGrip(1); } conductor.setRhythm(!conductor.rhythm); });
+  drumsToggle.addEventListener('mousedown', e => e.preventDefault());
+  drumsToggle.addEventListener('click', () => conductor.setDrums(!conductor.drums));
   pad.addEventListener('pointerdown', e => { e.preventDefault(); conductor.tap(e.timeStamp || performance.now()); });
   grip.addEventListener('input', () => onGrip(+grip.value));
   grip.addEventListener('change', () => grip.blur());

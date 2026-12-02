@@ -1351,7 +1351,7 @@ export function currentConduct() {
 }
 
 // ── RHYTHM ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-function applyRhythmGate() { gridRowPlayer?.setGate(createRhythmGate(rhythmBeat, rhythmGrip)); }
+function applyRhythmGate() { gridRowPlayer?.setGate(createRhythmGate(rhythmBeat, rhythmGrip)); gridRowPlayer?.setDrumBeat(rhythmBeat); }
 // The swap a chord change asks for lands on the bar it was decided for, if that is still ahead; otherwise the usual rule.
 function rhythmSwitchTick(absoluteTick) {
   if (!audioCtx || conducting() || !(chordBarAt > audioCtx.currentTime)) return null;

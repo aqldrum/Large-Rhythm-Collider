@@ -14,6 +14,7 @@ import { classifyLateEvent, LATE_CLAMP_TOLERANCE_SECONDS } from './transport-clo
 import { getRecipe as presetRecipe, DEFAULT_INSTRUMENT } from '../../Audio/voices/recipes.js';
 import { planVoice } from '../../Audio/voices/plan.js';
 import { createInstrumentVoice } from '../../Audio/voices/voice.js';
+import { DRUM_INSTRUMENT, DRUM_PEAK, createFlamGuard, drumAccent, drumCost, drumHitSpec, playNodeDrum } from './node-drums.js';
 
 const LAYERS = new Set(['A', 'B', 'C', 'D']);
 export const CULLED_ROW_FUNDAMENTAL_HZ = 220;
@@ -263,6 +264,9 @@ export class SpatialGridRowPlayer {
     this.switchTicks = ROW_SWITCH_TICKS;            // program swaps land on multiples of this (setSwitchTicks)
     this.gate = null;                               // live: setGate (Conductor RHYTHM)
     this.switchBoundary = null;                     // live: setSwitchBoundary
+    this.drumBeat = null;                           // live: setDrumBeat (Conductor DRUMS accents)
+    this.flamGuard = createFlamGuard();             // one guard for the whole sky: a flam is a flam whichever stars made it
+    this.drumBatch = [];                            // this tick's drum hits from every star, struck in time order
     this.enabled = false;
     this.rowFundamental = true;
     this.stars = new Map();
@@ -410,6 +414,10 @@ export class SpatialGridRowPlayer {
 
   // Conductor RHYTHM: (absoluteTick) → the tick a swap asked for now should land on, or null for the usual rule.
   setSwitchBoundary(fn) { this.switchBoundary = typeof fn === 'function' ? fn : null; }
+
+  // Conductor DRUMS: the beat their accents are read from (createAnchorGrid's), or null. Drums themselves come with a
+  // program (program.drums, node-drums.js drumEventsFromIndex); a program without them plays exactly as before.
+  setDrumBeat(beat) { this.drumBeat = beat || null; if (!beat) this.flamGuard.reset(); }
 
   setRowFundamental(enabled) {
     this.rowFundamental = enabled !== false;
@@ -579,10 +587,22 @@ export class SpatialGridRowPlayer {
     const ownerKeyByFraction = new Map((program.selectedTones || []).map(tone => [tone.fraction, tone.ownerKey ?? null]));
     // Same projection for the tone's absolute cents — the only harmonic datum the exposure ledger carries.
     const centsByFraction = new Map((program.selectedTones || []).map(tone => [tone.fraction, tone.cents]));
-    return { program, gain, voices: new Map(), handles: new Set(), lastToneByLayer: new Map(), ownerKeyByFraction, centsByFraction, cursorCycle: 0, cursorEvent: 0, startTime: 0, retireAt: Infinity };
+    return { program, gain, voices: new Map(), handles: new Set(), lastToneByLayer: new Map(), ownerKeyByFraction, centsByFraction, cursorCycle: 0, cursorEvent: 0, drumCycle: 0, drumEvent: 0, startTime: 0, retireAt: Infinity };
+  }
+
+  // The drum cursor: leftmost drum event at or after absoluteTick (the tone cursor's rule, on program.drums).
+  _syncDrumCursor(deck, absoluteTick) {
+    const drums = deck.program.drums, grid = deck.program.grid;
+    if (!drums?.length) { deck.drumCycle = 0; deck.drumEvent = 0; return; }
+    deck.drumCycle = Math.floor(absoluteTick / grid);
+    const cycleTick = absoluteTick - deck.drumCycle * grid;
+    let lo = 0, hi = drums.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (drums[mid].tick >= cycleTick) hi = mid; else lo = mid + 1; }
+    if (lo >= drums.length) { deck.drumEvent = 0; deck.drumCycle++; } else deck.drumEvent = lo;
   }
 
   _syncCursor(deck, absoluteTick) {
+    this._syncDrumCursor(deck, absoluteTick);
     const events = deck.program.events;
     const grid = deck.program.grid;
     if (!events.length) { deck.cursorCycle = 0; deck.cursorEvent = 0; return; }
@@ -751,6 +771,54 @@ export class SpatialGridRowPlayer {
         retiring.length = write;
       }
     }
+    if (this.drumBatch.length) this._strikeDrums(now);
+  }
+
+  // Conductor DRUMS. Book a deck's drum hits up to the horizon into drumBatch; tick() strikes the batch in time order.
+  // A drum hit has no layer memory (every onset strikes), so a late or gated one simply doesn't sound.
+  _scheduleDrums(deck, now, horizon, transportStart, ticksPerSecond) {
+    const drums = deck.program.drums;
+    if (!drums?.length) return;
+    const grid = deck.program.grid, whenOf = () => transportStart + (deck.drumCycle * grid + drums[deck.drumEvent].tick) / ticksPerSecond;
+    if (whenOf() < now - 0.25) this._syncDrumCursor(deck, (now - LATE_CLAMP_TOLERANCE_SECONDS - transportStart) * ticksPerSecond);   // starved: catch up
+    while (true) {
+      const when = whenOf();
+      if (when > horizon) break;
+      if (when >= deck.startTime && classifyLateEvent(when, now).action === 'emit') {
+        for (const hit of drums[deck.drumEvent].hits) {
+          const level = this.gate ? this.gate(when, hit.rawFraction) : 1;
+          if (level > 0) this.drumBatch.push({ deck, hit, when: Math.max(now, when), level });
+        }
+      }
+      if (++deck.drumEvent >= drums.length) { deck.drumEvent = 0; deck.drumCycle++; }
+    }
+  }
+
+  _strikeDrums(now) {
+    const batch = this.drumBatch.sort((a, b) => a.when - b.when);
+    this.drumBatch = [];
+    if (this.parked) return;   // rows parked at the bed end of MIX: drums are row voices too
+    const recipe = presetRecipe(DRUM_INSTRUMENT, 'row');
+    for (const { deck, hit, when, level } of batch) {
+      const star = this.stars.get(deck.program.grid);
+      if (!star) continue;
+      const rowHz = culledGridRowFrequency(hit.rawRatio);
+      const spec = drumHitSpec({ freq: rowHz, layer: hit.layer, dev: hit.dev });
+      if (!spec) continue;
+      const plan = planVoice(recipe, { role: 'row', baseFreq: spec.freq, timing: {}, sampleRate: this.ctx.sampleRate });
+      if (this.logicalVoiceCount + drumCost(plan, spec, true) > (this.voiceBudget ?? MAX_ROW_OSC)) { this.stats.drumBudgetMisses = (this.stats.drumBudgetMisses || 0) + 1; continue; }
+      const full = this.flamGuard.strike(when);
+      const accent = drumAccent(when, this.drumBeat), peak = DRUM_PEAK * level * accent, at = Math.max(now, when);
+      const handle = playNodeDrum({ ctx: this.ctx, destination: deck.gain, plan, spec, when: at, peak, full });
+      // A drum lights its star (and its rhythm's bloom node) like a tone does, coloured by its ratio's row pitch, but it is
+      // marked: reachedAttacks leaves it out, so it never draws a constellation line (Avery, 2026-12-02).
+      star.visualLives.push({ startTime: at, endTime: handle.end, ownerKey: hit.ownerKey ?? null, frequencyHz: rowHz, drum: true });
+      star.visualAttacks.push({ when: at, strength: level * accent, ownerKey: hit.ownerKey ?? null, frequencyHz: rowHz, harmonyKey: deck.program.selectionKey ?? null, drum: true });
+      this.logicalVoiceCount += handle.cost;
+      this.stats.drums = (this.stats.drums || 0) + 1;
+      if (!full) this.stats.drumsPlain = (this.stats.drumsPlain || 0) + 1;
+      handle.onEnded(() => { this.logicalVoiceCount = Math.max(0, this.logicalVoiceCount - handle.cost); });
+    }
   }
 
   // Recover from starvation in O(layers × log(events)), independent of the number of missed cycles.
@@ -784,6 +852,7 @@ export class SpatialGridRowPlayer {
   }
 
   _scheduleDeck(deck, now, horizon, transportStart, ticksPerSecond) {
+    this._scheduleDrums(deck, now, horizon, transportStart, ticksPerSecond);
     const { events, grid, eventGaps } = deck.program;
     if (!events.length) return;
     this._skipLateEvents(deck, now, transportStart, ticksPerSecond);
@@ -970,6 +1039,7 @@ export class SpatialGridRowPlayer {
     if (!Number.isFinite(since)) return { now, attacks };
     for (const star of this.stars.values()) {
       for (const attack of star.visualAttacks) {
+        if (attack.drum) continue;   // drums pulse their star's light, never the constellation
         if (attack.when > since && attack.when <= now) attacks.push({ id: star.id, when: attack.when, hz: attack.frequencyHz || 0, harmonyKey: attack.harmonyKey ?? null });
       }
     }

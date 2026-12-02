@@ -23,6 +23,7 @@ import { audioTimeOf, conductPlay, currentConduct, currentRhythm, currentSolvedR
 import { createConductor } from './conduct/conductor.js';
 import { referenceDensity, toneMask } from './conduct/onset-index.js';
 import { programFromIndex } from './conduct/index-program.js';
+import { drumDistances, drumEventsFromIndex } from './audio/node-drums.js';
 import { planConductShift } from './conduct/conduct-modulation.js';
 import { createConductorPanel } from './ui/conductor-panel.js';
 // The RAIL owns the engine's user-facing state (rail-view.js mounts it; flight-boot restores it on entry).
@@ -2081,7 +2082,8 @@ const conductor = createConductor({
       if (!on) { setRhythmBeat(null); dropUnusedIndexes(); }
       markFieldDirty();
     },
-    beat: beat => { if (setRhythmBeat(beat)) markSoftMembershipDirty(); },
+    beat: beat => { if (setRhythmBeat(beat)) markSoftMembershipDirty(); },   // the first beat switches drums in: the frame's key sees it
+    drums: () => markFieldDirty(),
     audioTime: audioTimeOf,
     play: chord => { if (conductPlay(chord)) markFieldDirty(); },
   },
@@ -2090,6 +2092,11 @@ const conductor = createConductor({
 
 const wantsIndexes = () => conductor.harmony || conductor.rhythm;
 const playsFromIndexes = () => currentConduct().active || currentRhythm().locked;
+// DRUMS (Avery, 2026-12-02): the ratios just outside the chord's tone windows strike as clipped nodes. Only in a locked
+// groove, where every program is built from an index; the selection key carries it, so a toggle rebuilds the field.
+const DRUM_KEY = '|drums';
+const drumsActive = () => conductor.drums && currentRhythm().locked;
+const harmonyOfKey = key => (key.endsWith(DRUM_KEY) ? key.slice(0, -DRUM_KEY.length) : key);   // what constellations compare
 function dropUnusedIndexes() {
   if (wantsIndexes() || !cosmos) return;
   for (const z of cosmos.zones.values()) if (z._rowAudio) z._rowAudio.index = z._rowAudio.indexError = null;
@@ -2145,7 +2152,9 @@ function requestRowProgram(candidate, root, policy, selectionKey, validRequestKe
   if (state.programSelectionKey === selectionKey) return;
   if (playsFromIndexes() && !state.indexError) {
     if (!state.index) return;   // coming; until then the star's old program plays on
-    state.program = programFromIndex(state.index, toneMask(state.index, root.cents, policy), { selectionKey, generation: rowGeneration });
+    // the harmony's own key on the program: constellations read it as "a new harmony", which a drum toggle is not
+    state.program = programFromIndex(state.index, toneMask(state.index, root.cents, policy), { selectionKey: harmonyOfKey(selectionKey), generation: rowGeneration });
+    if (selectionKey.endsWith(DRUM_KEY)) state.program.drums = drumEventsFromIndex(state.index, drumDistances(state.index, root.cents, policy));
     state.programSelectionKey = selectionKey; state.requestKey = ''; state.state = 'program-ready';
     return;
   }
@@ -2177,6 +2186,7 @@ function requestRowProgram(candidate, root, policy, selectionKey, validRequestKe
     // generation, and superseding request. A late worker reply can never enter live playback.
     if (!started || !cosmos || cosmos.zones.get(z.grid) !== zoneIdentity ||
         rowGeneration !== reply.result.generation || rowSelectionKey !== reply.result.selectionKey || zoneIdentity._rowAudio?.requestKey !== requestKey) return;
+    reply.result.selectionKey = harmonyOfKey(reply.result.selectionKey);   // its programKey still carries the whole key
     zoneIdentity._rowAudio.program = reply.result;
     zoneIdentity._rowAudio.programSelectionKey = selectionKey;
     zoneIdentity._rowAudio.requestKey = '';
@@ -2252,7 +2262,7 @@ function cachedAudioCompileEligibility(z) {
 
 function updateGridRowField(membershipPositions, posePositions, basis, translated, nowMs) {
   const root = currentSkyRoot(), policy = currentHarmonyPolicy();
-  const selectionKey = harmonicSelectionKey(root, policy, ROW_CONSONANCE_CENTS);
+  const selectionKey = harmonicSelectionKey(root, policy, ROW_CONSONANCE_CENTS) + (drumsActive() ? DRUM_KEY : '');
   if (selectionKey !== rowSelectionKey) {
     rowSelectionKey = selectionKey;
     rowGeneration++;
@@ -3198,7 +3208,7 @@ function loop() {
       for (let i = 0; i < feed.attacks.length;) {
         let j = i + 1;
         while (j < feed.attacks.length && feed.attacks[j].when === feed.attacks[i].when) j++;
-        const group = constellation.admit(feed.attacks.slice(i, j), rowSelectionKey);
+        const group = constellation.admit(feed.attacks.slice(i, j), harmonyOfKey(rowSelectionKey));
         constellation.ingest(group.length < 2 ? group : chainCoincidentAttacks(group, constellation.tip, positionOf, isInFigure), feed.now);
         i = j;
       }

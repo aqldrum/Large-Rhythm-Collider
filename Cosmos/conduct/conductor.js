@@ -3,6 +3,7 @@
 //   hooks.harmony(on)   switch the engine's override        hooks.play(chord)   a new chord
 //   hooks.rhythm(on)    RHYTHM switched                     hooks.beat({ period, origin })   a beat, or a better one
 //   hooks.audioTime(ms) a performance.now() time on the audio clock, or null while there is none
+//   hooks.drums(on)     DRUMS switched (only with RHYTHM on; RHYTHM off takes it off too)
 // RHYTHM listens by MIDI and by tap(), so without MIDI it still works. First tap = downbeat (RULED, Avery, 2026-12-01).
 import { createChordCollector, parseMidi } from './chord-collector.js';
 import { createMidiIn } from './midi-in.js';
@@ -34,7 +35,13 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
   const midi = createMidiIn({ request: midiRequest, onMessage: message, onChange: changed, onLost: () => { collector.releaseAll(); arm(); }, sendingTo });
 
   const tempo = createTapTempo();
-  let rhythm = false, rhythmNote = '', beat = null, rhythmGeneration = 0;
+  let rhythm = false, rhythmNote = '', beat = null, rhythmGeneration = 0, drums = false;
+  function setDrums(on) {
+    const next = !!on && rhythm;
+    if (next === drums) return drums;
+    drums = next; hooks.drums?.(drums); changed();
+    return drums;
+  }
   function tap(atMs) {
     if (!rhythm) return false;
     const fit = tempo.tap(hooks.audioTime(atMs) ?? NaN);
@@ -54,6 +61,9 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
     midi, rhythmMidi,
     get rhythm() { return rhythm; },
     get rhythmNote() { return rhythmNote; },
+    /** DRUMS: the ratios just outside the chord's tone windows strike as muted nodes (sounding once a beat is set) */
+    get drums() { return drums; },
+    setDrums,
     /** the beat in force ({ period, origin } on the audio clock), or null before four even taps */
     get beat() { return beat; },
     get taps() { return tempo.count; },
@@ -63,6 +73,7 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
       const mine = ++rhythmGeneration;
       if (!on) {
         const was = rhythm;
+        if (drums) { drums = false; hooks.drums?.(false); }
         rhythm = false; rhythmNote = ''; beat = null; tempo.reset(); rhythmMidi.disable();
         if (was) hooks.rhythm(false);
         changed();
