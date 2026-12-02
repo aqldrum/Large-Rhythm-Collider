@@ -3543,7 +3543,11 @@ function bindControls() {
   // via the runtime; node → pin its panel; empty space → just clear the panel (blooms stay — right-click
   // collapses them, so you can leave a trail of open stars).
   cv.addEventListener('pointerup', e => {
+    const pressedHere = down;
     down = false;
+    // A press that began elsewhere is not a click on the sky: dragging a rail knob off its dial and letting go
+    // over the canvas used to land here as "empty space" and close the open card.
+    if (!pressedHere) return;
     if (e.button !== 0 || dragged) return;   // left-click only — right-click is handled by contextmenu (collapse)
     if (hover && hover.kind === 'star') {
       const g = hover.grid, gz = cosmos.zones.get(g);
