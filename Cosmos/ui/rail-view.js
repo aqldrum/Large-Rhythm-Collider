@@ -178,12 +178,30 @@ function buildKnob(name) {
 
   // Vertical-drag adjust, copied from the ADSR knob (ToneRowPlayback.js:1411): up = increase, 0.005/px.
   // document-level move/up so a drag that wanders off the 40px dial still tracks, then unbinds on release.
-  let dragging = false, startY = 0, startPos = 0;
-  const onMove = e => { if (dragging) railParams.setNorm(name, startPos + (startY - e.clientY) * KNOB_DRAG_PER_PX, { persist: false }); };   // live audio, no per-move localStorage write
-  const onUp = () => { dragging = false; dial.classList.remove('active'); railParams.persistNow(); document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };   // flush the drag's final value once
+  //
+  // POINTER LOCK: the rail sits at the bottom of the screen, so a drag toward "counterclockwise" ran out of
+  // screen. While dragging we lock the pointer to the dial (cursor hidden, no edges) and integrate
+  // `movementY` instead of reading the absolute position; the cursor comes back where it was pressed. The
+  // position is accumulated and clamped to [0,1], so overshooting an end and reversing responds at once.
+  // If the lock is refused or lost mid-drag (Esc), the same accumulator falls back to clientY deltas.
+  let dragging = false, lastY = 0, pos = 0;
+  const locked = () => document.pointerLockElement === dial;
+  const onMove = e => {
+    if (!dragging) return;
+    const dy = locked() ? e.movementY : e.clientY - lastY;
+    lastY = e.clientY;
+    pos = Math.max(0, Math.min(1, pos - dy * KNOB_DRAG_PER_PX));
+    railParams.setNorm(name, pos, { persist: false });   // live audio, no per-move localStorage write
+  };
+  const onUp = () => {
+    dragging = false; dial.classList.remove('active'); railParams.persistNow();   // flush the drag's final value once
+    if (locked()) document.exitPointerLock();
+    document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
+  };
   dial.addEventListener('mousedown', e => {
-    e.preventDefault(); dragging = true; startY = e.clientY; startPos = railParams.norm(name);
+    e.preventDefault(); dragging = true; lastY = e.clientY; pos = railParams.norm(name);
     dial.classList.add('active'); document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+    try { dial.requestPointerLock?.()?.catch?.(() => {}); } catch { /* refused: the clientY fallback drives the drag */ }
   });
   // reset gesture (decision 10): double-click restores the default; reset() notifies → the sync repaints.
   dial.addEventListener('dblclick', e => { e.preventDefault(); railParams.reset(name); });
