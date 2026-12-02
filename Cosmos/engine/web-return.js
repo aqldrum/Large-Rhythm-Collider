@@ -180,8 +180,15 @@ export function unitDelta(a, b) {
   return d.map(v => v / n);
 }
 
-// Logarithmic duration is the key far-space guarantee: a billion-node logical span is still a
-// deliberate ride, not a multi-day simulation. Nearby rides remain long enough to read spatially.
-export function rideDuration(logicalNodes) {
-  return Math.max(8, Math.min(42, 7 + Math.log2(Math.max(2, logicalNodes)) * 2.4));
+// A ride cruises at a brisk fixed average speed, so near travel is quick, and stretches only as far as
+// the 42 s ceiling: anything longer than RIDE_MAX_SECONDS × RIDE_SPEED simply flies faster, so a
+// billion-node logical span is still a deliberate ride, never a multi-day simulation. Speed is world
+// units/s averaged over the whole ride (the cosine ease peaks at ~π/2 × this). The floor keeps a
+// hop between neighbours from reading as a teleport.
+export const RIDE_SPEED = 4000;       // ≈ 12 cells/s on average
+export const RIDE_MIN_SECONDS = 3;
+export const RIDE_MAX_SECONDS = 42;
+export function rideDuration(pathLength) {
+  const length = Number.isFinite(pathLength) ? Math.max(0, pathLength) : Infinity;
+  return Math.max(RIDE_MIN_SECONDS, Math.min(RIDE_MAX_SECONDS, length / RIDE_SPEED));
 }

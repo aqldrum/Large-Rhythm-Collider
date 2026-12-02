@@ -296,7 +296,7 @@ function planReturn(webId, cameraStart, requestedTargetGrid, { fromGrid = null, 
   const path = buildArcPath([cameraStart, ...gridPoints.slice(0, -1), arrival], WEB_ROUTE_SUBDIV);
   routePath = { webId, path, homePoint, grids };
   return { webId, targetGrid: arriveGrid, startGrid, logicalNodes, sampled, routeNodes: grids.length,
-    duration: rideDuration(logicalNodes), path, homePoint, arrival, homeDirection };
+    duration: rideDuration(path.total), path, homePoint, arrival, homeDirection };
 }
 
 self.onmessage = event => {
