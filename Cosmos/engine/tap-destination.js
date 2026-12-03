@@ -10,7 +10,7 @@ import { directFactorRedundant, REAL_RHYTHM_MAX_RANGE } from './grid-core.js';
 import { arrGcd, gcd } from './mn-core.js';
 import { SIDE } from './hilbert.js';
 
-export const TAP_MAX_ONSETS = 16384;   // = ROW_MAX_PLAYBACK_ONSETS: past it the rhythm's card cannot play, and a tapped trip should sound on arrival
+export const TAP_MAX_ONSETS = 100000;   // = ROW_MAX_PLAYBACK_ONSETS: past it the rhythm's card cannot play, and a tapped trip should sound on arrival
 const KEEP_PER_CELL = 3;       // best fits kept at each distance
 const FIRST_WINDOW = 6;        // cells either side of the wanted distance, widened until something is there
 

@@ -1916,12 +1916,32 @@ function resetCockpitScaleHighlights() {
   }
 }
 
+// CHORD TONES ONLY above a size (Avery, 2026-12-02): the table is one DOM row per tone — ~4,000 at 16k onsets,
+// ~23,000 at 100k — and that, not the model build, is what made a dense card heavy. Above SCALE_TABLE_FULL_MAX tones
+// the table lists only the tones in the current chord (the ones Listen can voice) and re-renders when the chord or
+// root changes (drawCockpitPlot compares the key). SCALE_TABLE_MAX_ROWS is a last backstop for a huge chord set.
+const SCALE_TABLE_FULL_MAX = 1000, SCALE_TABLE_MAX_ROWS = 2000;
+const PLOT_BATCH_MIN_DOTS = 2000;   // the main page's Linear Plot threshold (SCALING_ORDER step 3)
+let cockpitScaleTableKey = '';
+const scaleTableChordOnly = model => (model?.ratios.length || 0) > SCALE_TABLE_FULL_MAX;
+
 function renderCockpitScaleTable() {
   if (!scaleTableBodyEl || !rhythmInspectorModel) return;
   resetCockpitScaleHighlights(); cockpitScaleRows.clear();
-  if (scaleCountEl) scaleCountEl.textContent = `${rhythmInspectorModel.pitchCount.toLocaleString()} ${rhythmInspectorModel.pitchCount === 1 ? 'Pitch' : 'Pitches'}`;
+  const pitchCount = rhythmInspectorModel.pitchCount, chordOnly = scaleTableChordOnly(rhythmInspectorModel);
+  let rows = rhythmInspectorModel.ratios.map((ratio, index) => ({ ratio, index })), note = '';
+  if (chordOnly) {
+    const root = currentSkyRoot(), policy = currentHarmonyPolicy();
+    cockpitScaleTableKey = `${rhythmInspectorModel.key}|${harmonicSelectionKey(root, policy)}`;
+    const selectedByTone = classifyLeadHarmony(rhythmInspectorModel.ratios, root.cents, policy).selectedByTone;
+    rows = rows.filter(({ ratio }) => selectedByTone.get(ratio.fraction) === true);
+    const inChord = rows.length;
+    if (rows.length > SCALE_TABLE_MAX_ROWS) rows = rows.slice(0, SCALE_TABLE_MAX_ROWS);
+    note = `<tr><td colspan="2" class="lrc-too-dense">${inChord.toLocaleString()} of ${pitchCount.toLocaleString()} pitches are in the chord${rows.length < inChord ? ` · first ${rows.length.toLocaleString()} shown` : ''}. Above ${SCALE_TABLE_FULL_MAX.toLocaleString()} pitches the table lists chord tones only.</td></tr>`;
+  } else cockpitScaleTableKey = '';
+  if (scaleCountEl) scaleCountEl.textContent = `${pitchCount.toLocaleString()} ${pitchCount === 1 ? 'Pitch' : 'Pitches'}`;
   if (scaleFundamentalEl) scaleFundamentalEl.textContent = `Fundamental ${inspectorNumber(rhythmInspectorModel.fundamental)}`;
-  scaleTableBodyEl.innerHTML = rhythmInspectorModel.ratios.map((ratio, index) =>
+  scaleTableBodyEl.innerHTML = note + rows.map(({ ratio, index }) =>
     `<tr class="pitch-row" data-pitch-index="${index}" data-ratio-fraction="${inspectorEscape(ratio.fraction)}"><td class="ratio-cell">${inspectorEscape(ratio.fraction)}</td><td class="cents-cell">${ratio.cents.toFixed(1)}</td></tr>`
   ).join('');
   for (const row of scaleTableBodyEl.querySelectorAll('[data-ratio-fraction]')) cockpitScaleRows.set(row.dataset.ratioFraction, row);
@@ -2374,6 +2394,7 @@ function drawCockpitPlot() {
   const harmonyKey = harmonicSelectionKey(root, policy);
   const visibleKey = [...cockpitVisibleLayers].sort().join('');
   const baseKey = `${rhythmInspectorModel.key}|${pixelW}x${pixelH}|${visibleKey}|${harmonyKey}|1/1:${rowFundamental ? 1 : 0}`;
+  if (scaleTableChordOnly(rhythmInspectorModel) && cockpitScaleTableKey !== `${rhythmInspectorModel.key}|${harmonyKey}`) renderCockpitScaleTable();   // chord-only table follows the chord
   if (baseKey !== cockpitPlotBaseKey) {
     cockpitPlotBaseKey = baseKey;
     cockpitPlotBaseCanvas.width = pixelW; cockpitPlotBaseCanvas.height = pixelH;
@@ -2389,6 +2410,15 @@ function drawCockpitPlot() {
     // a different phase, and an octave-apart gap at a different height — so their playback pulses lit empty
     // spots: the "phantom" lights.)
     const drawnDots = new Set();
+    // Above PLOT_BATCH_MIN_DOTS (the main page's 2,000), dots are gathered into one path per colour × halo/dot
+    // and filled once each, instead of a beginPath/arc/fill per dot. At or below it the per-dot code is unchanged.
+    const batched = rhythmInspectorModel.nodes.length > PLOT_BATCH_MIN_DOTS ? new Map() : null;
+    const addDot = (color, alpha, r, x, y) => {
+      const key = `${color}|${alpha}|${r}`;
+      let path = batched.get(key);
+      if (!path) batched.set(key, path = { color, alpha, r, path: new Path2D() });
+      path.path.moveTo(x + r, y); path.path.arc(x, y, r, 0, Math.PI * 2);
+    };
     for (let i = 0; i < rhythmInspectorModel.nodes.length; i++) {
       const node = rhythmInspectorModel.nodes[i];
       const visibleOwners = node.owners.filter(owner => cockpitVisibleLayers.has(owner));
@@ -2401,12 +2431,22 @@ function drawCockpitPlot() {
       // Coincidence has no separate visual identity. Chord-live tones use a soft halo in their owning layer's
       // colour; avoiding white strokes makes the old nested-ratio marker impossible to misread here.
       const color = cockpitLayerColors[visibleOwners[0]] || '#aab2bd';
+      if (batched) {
+        if (eligible) addDot(color, 0.18, 4.2, x, y);
+        addDot(color, eligible ? 0.98 : 0.32, eligible ? 2.05 : 1.45, x, y);
+        continue;
+      }
       if (eligible) {
         bg.globalAlpha = 0.18; bg.fillStyle = color;
         bg.beginPath(); bg.arc(x, y, 4.2, 0, Math.PI * 2); bg.fill();
       }
       bg.globalAlpha = eligible ? 0.98 : 0.32; bg.fillStyle = color;
       bg.beginPath(); bg.arc(x, y, eligible ? 2.05 : 1.45, 0, Math.PI * 2); bg.fill();
+    }
+    if (batched) {
+      // halos first, then the faint ineligible dots, then the bright chord dots — the per-dot order's layering by kind
+      const order = [...batched.values()].sort((a, b) => (b.r === 4.2) - (a.r === 4.2) || a.alpha - b.alpha);
+      for (const { color, alpha, path } of order) { bg.globalAlpha = alpha; bg.fillStyle = color; bg.fill(path); }
     }
     bg.globalAlpha = 1;
   }

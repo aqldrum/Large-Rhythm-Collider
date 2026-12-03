@@ -2275,7 +2275,10 @@ function resyncSchedulePointer() {
   const ticks = absoluteLeadTicks(audioCtx.currentTime);
   const cycleNow = Math.floor(ticks / lead.notes.length);
   const phase = ticks / lead.notes.length - cycleNow;
-  const idx = lead.notes.findIndex(n => n.t >= phase);
+  // first note at or after the phase — binary search (notes are phase-ascending; a dense card has ~100k of them)
+  let lo = 0, hi = lead.notes.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (lead.notes[mid].t >= phase) hi = mid; else lo = mid + 1; }
+  const idx = lo < lead.notes.length ? lo : -1;
   if (idx === -1) { schedIdx = 0; schedCycle = cycleNow + 1; } else { schedIdx = idx; schedCycle = cycleNow; }
 }
 

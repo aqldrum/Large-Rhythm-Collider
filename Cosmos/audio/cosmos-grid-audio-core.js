@@ -52,7 +52,11 @@ export function playableOwners(ratioOwners) {
 // build the model / audition (flight-view.js modelForRhythmNode). The flight scene is deliberately NOT
 // capped: row playback may still need a >this-onset rhythm as a folded-ratio representative, and its
 // scheduler cost is bounded incrementally (lookahead horizon + MAX_ROW_OSC), unlike the card's one-shot build.
-export const ROW_MAX_PLAYBACK_ONSETS = 16384;
+// RAISED 16,384 → 100,000 (2026-12-02): the model build was never the cost (Node: 16k 14 ms, 100k 82 ms, 200k 217 ms);
+// the one-row-per-tone scale table was. It now lists chord tones only above 1,000 pitches and the plot batches its dots
+// above 2,000 (flight-view.js), so 100k costs a click ~100 ms in all. Past that the build nears the scheduler's 250 ms
+// lookahead on the main thread — going higher means building the model in a worker.
+export const ROW_MAX_PLAYBACK_ONSETS = 100000;
 export const CULLED_ROW_MAX_VOICES_PER_TONE = 4;
 
 // A ratio owner's cents are absolute within the octave. The solved sky root is the harmonic frame's

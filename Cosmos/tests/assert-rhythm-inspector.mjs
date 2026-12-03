@@ -161,4 +161,19 @@ for (const layer of ['A', 'B', 'C', 'D']) {
   assert.match(styleSource, new RegExp(`button\\[data-plot-layer="${layer}"\\] \\{ color: var\\(--layer-${layer.toLowerCase()}\\); \\}`));
 }
 
+// Dense cards (2026-12-02): chord tones only above 1,000 pitches, re-rendered when the chord changes; the plot batches
+// its dots above the main page's 2,000; Listen's resync is a binary search; the card cap is 100k onsets.
+assert.match(flightSource, /const SCALE_TABLE_FULL_MAX = 1000, SCALE_TABLE_MAX_ROWS = 2000;/);
+assert.match(flightSource, /rows = rows\.filter\(\(\{ ratio \}\) => selectedByTone\.get\(ratio\.fraction\) === true\)/);
+assert.match(flightSource, /scaleTableChordOnly\(rhythmInspectorModel\) && cockpitScaleTableKey !== /);
+assert.match(flightSource, /const PLOT_BATCH_MIN_DOTS = 2000;/);
+assert.match(flightSource, /bg\.fill\(path\)/);
+assert.doesNotMatch(audioSource, /lead\.notes\.findIndex/);
+{
+  const { ROW_MAX_PLAYBACK_ONSETS } = await import('../audio/cosmos-grid-audio-core.js');
+  assert.equal(ROW_MAX_PLAYBACK_ONSETS, 100000);
+  const big = buildRhythmInspectorModel([30001, 30000, 29999]);   // ~90k onsets: under the cap, and builds in one go
+  assert.ok(big.nodes.length > 89000 && big.nodes.length <= ROW_MAX_PLAYBACK_ONSETS && big.pitchCount > 1000);
+}
+
 console.log('rhythm inspector model assertions passed');
