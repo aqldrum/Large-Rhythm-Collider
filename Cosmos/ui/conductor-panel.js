@@ -1,13 +1,22 @@
 // conductor-panel.js — the CONDUCTOR face of the card: what it shows with nothing selected. Owns its DOM only; the state
 // is conduct/conductor.js and the sky is behind it. HARMONY and RHYTHM are two toggles, each with its own input.
 import { ALL_INPUTS } from '../conduct/midi-in.js';
+import { COMPUTER_KEYS } from '../conduct/conductor.js';
 import { expectedFill } from '../conduct/anchor-query.js';
 import { conductLabel, noteName } from './chord-label.js';
 
-/** the words, from the state alone: { state, line, warn, sub } */
-export function conductorText({ harmony, pending, note, chord, inputs = [], heard = [], choice = ALL_INPUTS }) {
+/** the words, from the state alone: { state, line, warn, sub }. `held` and `keysBase` matter only on the computer keys. */
+export function conductorText({ harmony, pending, note, chord, inputs = [], heard = [], choice = ALL_INPUTS, held = [], keysBase = 60 }) {
   if (pending) return { state: 'ASKING', line: 'Waiting for MIDI permission…', warn: false, sub: 'waiting for MIDI' };
-  if (!harmony) return { state: 'OFF', line: note || 'Play chords on a MIDI keyboard and the sky tunes to them.', warn: !!note, sub: 'harmony off' };
+  if (!harmony) return { state: 'OFF', line: note || 'Play chords on a MIDI keyboard or the computer keys and the sky tunes to them.', warn: !!note, sub: 'harmony off' };
+  if (choice === COMPUTER_KEYS) {
+    const octave = `Z X octave (A is ${noteName(keysBase)})`;
+    if (chord) return { state: 'ON', line: `${chord.notes.map(noteName).join('  ')} · ${octave}`, warn: false, sub: conductLabel(chord.pcs, chord.bassPc).text };
+    const lead = note ? `${note} ` : '';
+    const line = held.length ? `${held.map(noteName).join('  ')} · hold three different notes at once`
+      : `${lead}Hold three keys at once: A S D F G H J K are white, W E T Y U O P black. ${octave}.`;
+    return { state: 'ON', line, warn: !!note && !held.length, sub: 'computer keys' };
+  }
   if (choice !== ALL_INPUTS && inputs.find(i => i.id === choice)?.blocked)
     return { state: 'ON', line: 'Cosmos is sending MIDI to that port, so it isn’t heard here.', warn: true, sub: 'no input' };
   if (!heard.length) return { state: 'ON', line: inputs.some(i => i.bus) ? 'No keyboard found. To use a virtual bus, choose it below.' : 'No MIDI keyboard found. Plug one in.', warn: true, sub: 'no input' };
@@ -33,7 +42,7 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   const [toggle, toggleState] = makeToggle('Harmony'), [rhythmToggle, rhythmToggleState] = makeToggle('Rhythm');
   rhythmToggle.classList.add('conduct-second');
   const chordEl = el('div', 'conduct-chord'); chordEl.setAttribute('aria-live', 'polite');
-  const makeInput = name => { const row = el('label', 'conduct-input'), list = el('select'); list.setAttribute('aria-label', `MIDI input for ${name}`); row.append(el('span', '', 'Input'), list); return [row, list]; };
+  const makeInput = name => { const row = el('label', 'conduct-input'), list = el('select'); list.setAttribute('aria-label', `Input for ${name}`); row.append(el('span', '', 'Input'), list); return [row, list]; };
   const line = el('p', 'conduct-line'), [inputRow, select] = makeInput('harmony');
   const rhythmLine = el('p', 'conduct-line'), [rhythmInputRow, rhythmSelect] = makeInput('rhythm');
   const rhythmControls = el('div', 'conduct-rhythm'), pad = el('button', 'conduct-tap', 'Tap'), gripRow = el('label', 'conduct-input'), grip = el('input');
@@ -48,14 +57,15 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
   host.replaceChildren(toggle, chordEl, line, inputRow, rhythmToggle, rhythmLine, rhythmControls, hint);
 
   const optionsKeys = new Map();
-  function refreshInputs(list, midi) {
-    const inputs = midi.inputs(), key = JSON.stringify([inputs, midi.choice]);
+  function refreshInputs(list, midi, { choice = midi.choice, extra = [] } = {}) {
+    const inputs = midi.inputs(), key = JSON.stringify([inputs, choice]);
     if (key === optionsKeys.get(list)) return;   // rebuilt only when the ports change: a rebuild would close an open list
     optionsKeys.set(list, key);
-    list.replaceChildren(...[{ id: ALL_INPUTS, name: 'All keyboards' }, ...inputs].map(i => {
-      const option = el('option', '', i.name + (i.bus ? ' (bus)' : '')); option.value = i.id; option.selected = i.id === midi.choice; return option;
+    list.replaceChildren(...[{ id: ALL_INPUTS, name: 'All MIDI keyboards' }, ...inputs, ...extra].map(i => {
+      const option = el('option', '', i.name + (i.bus ? ' (bus)' : '')); option.value = i.id; option.selected = i.id === choice; return option;
     }));
   }
+  const KEYS_OPTION = [{ id: COMPUTER_KEYS, name: 'Computer keys' }];
   /** RHYTHM's line alone: the fill it reports moves with SPEED and the sky, which the Conductor does not hear about */
   function refreshRhythmLine() {
     const { rhythm, rhythmNote, beat, taps } = conductor, text = rhythmText({ rhythm, note: rhythmNote, beat, taps, sky: rhythmState() });
@@ -64,15 +74,15 @@ export function createConductorPanel({ host, conductor, onSub = () => {}, rhythm
     return text;
   }
   function refresh() {
-    const { harmony, pending, note, chord, midi } = conductor, inputs = midi.inputs();
-    const text = conductorText({ harmony, pending, note, chord, inputs, heard: midi.heard(), choice: midi.choice });
+    const { harmony, pending, note, chord, midi, input, held, keysBase } = conductor, inputs = midi.inputs();
+    const text = conductorText({ harmony, pending, note, chord, inputs, heard: midi.heard(), choice: input, held, keysBase });
     toggle.setAttribute('aria-pressed', String(harmony)); toggle.classList.toggle('on', harmony); toggle.disabled = pending;
     toggleState.textContent = text.state;
     line.textContent = text.line; line.classList.toggle('warn', text.warn);
     const name = harmony && chord ? conductLabel(chord.pcs, chord.bassPc).text : '';
     chordEl.textContent = name; chordEl.hidden = !name;
-    inputRow.hidden = !harmony || !inputs.length;
-    refreshInputs(select, midi);
+    inputRow.hidden = !harmony;   // the computer keys are always there to choose
+    refreshInputs(select, midi, { choice: input, extra: KEYS_OPTION });
     const { rhythm, rhythmMidi } = conductor, said = refreshRhythmLine();
     rhythmToggle.setAttribute('aria-pressed', String(rhythm)); rhythmToggle.classList.toggle('on', rhythm);
     rhythmToggleState.textContent = said.state;

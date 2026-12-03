@@ -5,12 +5,17 @@
 //   hooks.audioTime(ms) a performance.now() time on the audio clock, or null while there is none
 //   hooks.drums(on)     DRUMS switched (only with RHYTHM on; RHYTHM off takes it off too)
 // RHYTHM listens by MIDI and by tap(), so without MIDI it still works. First tap = downbeat (RULED, Avery, 2026-12-01).
+// HARMONY listens to MIDI or to the computer keys (COMPUTER_KEYS, computer-keys.js), one at a time; with no MIDI to be
+// had (refused, or a browser without it) it comes on with the computer keys rather than staying off.
 import { createChordCollector, parseMidi } from './chord-collector.js';
+import { createComputerKeys, KEY_VELOCITY } from './computer-keys.js';
 import { createMidiIn } from './midi-in.js';
 import { createTapTempo } from './tempo-clock.js';
 
 // Taps this uneven (RMS, seconds and share of a beat) are not a tempo yet: they keep arriving, the beat waits.
 const TAP_SPREAD_SECONDS = 0.02, TAP_SPREAD_SHARE = 0.05;
+/** HARMONY's input choice for the computer keyboard (beside ALL_INPUTS and the port ids) */
+export const COMPUTER_KEYS = 'computer-keys';
 
 export function createConductor({ hooks, midiRequest = null, sendingTo = () => null, now = () => performance.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), collectorOptions = {}, rhythmMidiRequest = midiRequest } = {}) {
@@ -27,11 +32,17 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
   }
   function message(data, at) {
     const m = parseMidi(data);
-    if (!m || !harmony) return;
+    if (!m || !harmony || typing) return;
     if (m.type === 'alloff') collector.releaseAll();
     else deliver(m.type === 'on' ? collector.noteOn(m.note, m.velocity, at) : collector.noteOff(m.note, at));
     arm();
   }
+  let typing = false;   // HARMONY's input is the computer keys
+  const computerKeys = createComputerKeys({
+    on: (n, at) => { deliver(collector.noteOn(n, KEY_VELOCITY, at)); arm(); changed(); },
+    off: (n, at) => { deliver(collector.noteOff(n, at)); arm(); changed(); },
+  });
+  function letGo() { computerKeys.releaseAll(); collector.releaseAll(); arm(); }
   const midi = createMidiIn({ request: midiRequest, onMessage: message, onChange: changed, onLost: () => { collector.releaseAll(); arm(); }, sendingTo });
 
   const tempo = createTapTempo();
@@ -92,13 +103,29 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
     get note() { return note; },
     get chord() { return collector.chord; },
     get held() { return collector.heldNotes; },
+    /** HARMONY is on and listening to the computer keys: flight-view hands them key() before it flies */
+    get typing() { return harmony && typing; },
+    /** the input chosen: COMPUTER_KEYS, ALL_INPUTS or a port id */
+    get input() { return typing ? COMPUTER_KEYS : midi.choice; },
+    /** the computer keys' lowest C (MIDI note) */
+    get keysBase() { return computerKeys.base; },
+    /** a computer key down or up (KeyboardEvent.code) → true when it is a musical key and so not the flight's */
+    key(code, down, atMs, repeat = false) {
+      if (!down) return computerKeys.up(code, atMs);
+      if (!harmony || !typing) return false;
+      const base = computerKeys.base, mine = computerKeys.down(code, atMs, repeat);
+      if (computerKeys.base !== base) changed();
+      return mine;
+    },
+    /** the window lost focus: no keyup will come for keys held now */
+    releaseKeys() { if (computerKeys.held.length) { letGo(); changed(); } },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     /** HARMONY on / off. On asks for MIDI the first time; a refusal leaves it off with `note` saying why. */
     async setHarmony(on) {
       const mine = ++generation;
       if (!on) {
         harmony = false; pending = false; note = '';
-        midi.disable(); collector.reset(); arm();
+        midi.disable(); computerKeys.releaseAll(); collector.reset(); arm();
         hooks.harmony(false); changed();
         return false;
       }
@@ -107,11 +134,17 @@ export function createConductor({ hooks, midiRequest = null, sendingTo = () => n
       const got = await midi.enable();
       if (mine !== generation) { if (!harmony) midi.disable(); return harmony; }   // switched off, or left, while the browser was asking
       pending = false;
-      if (!got.ok) { note = got.reason; changed(); return false; }
+      note = got.ok ? '' : got.reason;
+      if (!got.ok) typing = true;   // no MIDI: the computer keys are what is left
       harmony = true;
       hooks.harmony(true); changed();
       return true;
     },
-    chooseInput(id) { collector.releaseAll(); arm(); return midi.choose(id); },
+    chooseInput(id) {
+      letGo();
+      if (id === COMPUTER_KEYS) { typing = true; changed(); return COMPUTER_KEYS; }
+      typing = false; note = '';
+      return midi.choose(id);
+    },
   };
 }

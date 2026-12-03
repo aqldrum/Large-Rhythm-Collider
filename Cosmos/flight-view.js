@@ -3673,6 +3673,10 @@ function bindControls() {
     // A control reached by KEYBOARD keeps the keys it uses itself: Space/arrows, and every key for a select.
     const own = heldControl();
     if (own && keyboardFocused(own) && (k === ' ' || k === 'enter' || k.startsWith('arrow') || own.tagName === 'SELECT')) return;
+    // HARMONY on the computer keys: the musical keys (A–' rows, Z X octave) play before they fly. Not in a text field
+    // (the Travel box takes flight keys but types its letters), and never with a modifier (Cmd+S, Ctrl+A stay the browser's).
+    if (conductor.typing && !textEntry(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey &&
+        conductor.key(e.code, true, e.timeStamp || performance.now(), e.repeat)) { e.preventDefault(); return; }
     const firstPress = !keys[k]; keys[k] = true;
     if (firstPress && k === 'escape') { if (returnRide) cancelWebReturn(); else if (!closeCardOnEscape()) window.exitCosmos(); e.preventDefault(); }
     if (firstPress && /^[0-9]$/.test(k)) { toggleSlot(k === '0' ? 9 : +k - 1); if (selected) showDetail(selected); }   // 1-9,0 → hide/show web slots
@@ -3698,7 +3702,8 @@ function bindControls() {
     }
     if (k.startsWith('arrow') || k === ' ') e.preventDefault();   // don't scroll the page
   }
-  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
-  window.addEventListener('blur', () => { keys.g = false; });   // never strand gravity held when the tab loses focus
+  window.addEventListener('keyup', e => { conductor.key(e.code, false, e.timeStamp || performance.now()); keys[e.key.toLowerCase()] = false; });
+  // never strand gravity, or a computer-keys note, held when the tab loses focus
+  window.addEventListener('blur', () => { keys.g = false; conductor.releaseKeys(); });
   window.addEventListener('resize', () => { if (cv) resize(); });
 }

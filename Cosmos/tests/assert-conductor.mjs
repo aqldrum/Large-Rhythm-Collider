@@ -1,7 +1,8 @@
 // assert-conductor.mjs — HARMONY end to end short of the browser: ports, the Conductor's state, the engine's override of
 // the walk, the thin-place modulation, the panel's words, the chord's name.
 import { readFileSync } from 'node:fs';
-import { createConductor } from '../conduct/conductor.js';
+import { COMPUTER_KEYS, createConductor } from '../conduct/conductor.js';
+import { createComputerKeys, DEFAULT_BASE } from '../conduct/computer-keys.js';
 import { ALL_INPUTS, createMidiIn } from '../conduct/midi-in.js';
 import { chordCoverage, planConductShift } from '../conduct/conduct-modulation.js';
 import { conductLabel, chordLabel, noteName } from '../ui/chord-label.js';
@@ -58,11 +59,50 @@ console.log('\n  The Conductor');
   await c.setHarmony(false); run(7000);
   check('off mid-gesture: nothing more is played, the chord is forgotten, ports closed', log.at(-1) === 'harmony false' && !log.includes('play 2.5.9') && c.chord === null && keys.onmidimessage === null && timers.size === 0);
   const no = make(async () => { throw new Error('denied'); });
-  check('a refusal leaves it off and says why', (await no.setHarmony(true)) === false && !no.harmony && /refused/.test(no.note));
+  check('a refusal turns it on with the computer keys, and says why', (await no.setHarmony(true)) === true && no.typing && no.input === COMPUTER_KEYS && /refused/.test(no.note));
   let grant; const slow = make(() => new Promise(r => { grant = r; })), k2 = port('k', 'K'); log.length = 0;
   const asking = slow.setHarmony(true); check('while the browser asks, it is pending, not on', slow.pending && !slow.harmony);
   await slow.setHarmony(false); grant(fakeAccess(k2)); await asking;
   check('leaving while the browser asks never turns it on behind the player\'s back', !slow.harmony && !log.includes('harmony true') && k2.onmidimessage === null);
+}
+
+console.log('\n  The computer keys');
+{
+  const got = [], ck = createComputerKeys({ on: n => got.push(`+${n}`), off: n => got.push(`-${n}`) });
+  ck.down('KeyA', 0); ck.down('KeyD', 1); ck.down('KeyG', 2);
+  check('the home row is the white keys from middle C', got.join() === '+60,+64,+67' && ck.held.join() === '60,64,67' && DEFAULT_BASE === 60);
+  check('the row above is the black keys, and the run goes on past K', (() => { const g = []; const c = createComputerKeys({ on: n => g.push(n) }); for (const k of ['KeyW', 'KeyE', 'KeyT', 'KeyY', 'KeyU', 'KeyK', 'KeyO', 'KeyL', 'KeyP', 'Semicolon', 'Quote']) c.down(k, 0); return g.join(); })() === '61,63,66,68,70,72,73,74,75,76,77');
+  check('auto-repeat and a second press are swallowed, not struck again', ck.down('KeyA', 3, true) && ck.down('KeyA', 4) && got.length === 3);
+  check('other keys are not the layout\'s', !ck.down('KeyQ', 5) && !ck.down('KeyB', 5) && !ck.down('ArrowUp', 5) && !ck.up('KeyM', 5));
+  ck.down('KeyX', 6); ck.up('KeyA', 7);
+  check('Z / X move the octave, and a key held across it lets go of the note it struck', ck.base === 72 && got.at(-1) === '-60');
+  ck.down('KeyA', 8); ck.up('KeyK', 9);
+  check('two keys on one note let it go with the last of them', got.at(-1) === '+72' && ck.held.includes(72));
+  for (let i = 0; i < 9; i++) ck.down('KeyX', 10), ck.up('KeyX', 10);
+  check('the octave stops at the top of MIDI', ck.base === 108);
+  ck.releaseAll(); check('releaseAll forgets every key', ck.held.length === 0);
+
+  const log = []; let t = 0; const timers = new Map(); let next = 1, refreshed = 0;
+  const c = createConductor({ midiRequest: async () => fakeAccess(port('k', 'Keystation')), now: () => t, setTimer: (fn, ms) => { timers.set(next, { fn, at: t + ms }); return next++; }, clearTimer: id => timers.delete(id),
+    hooks: { harmony: x => log.push(`harmony ${x}`), play: ch => log.push(`play ${ch.pcs.join('.')}`) } });
+  const run = to => { for (;;) { const due = [...timers].filter(([, v]) => v.at <= to).sort((a, b) => a[1].at - b[1].at)[0]; if (!due) break; t = due[1].at; timers.delete(due[0]); due[1].fn(); } t = to; };
+  check('off, the keys are the flight\'s', c.key('KeyA', true, 0) === false && !c.typing);
+  await c.setHarmony(true);
+  check('on with MIDI, the keys are still the flight\'s', !c.typing && c.key('KeyA', true, 0) === false && c.input !== COMPUTER_KEYS);
+  c.subscribe(() => refreshed++);
+  check('choosing the computer keys', c.chooseInput(COMPUTER_KEYS) === COMPUTER_KEYS && c.typing && c.input === COMPUTER_KEYS);
+  t = 100; c.key('KeyH', true, 100); t = 104; c.key('KeyK', true, 104); t = 109; c.key('KeyD', true, 109); run(200);
+  check('three keys at once play a chord (A minor from H K D)', log.at(-1) === 'play 0.4.9' && refreshed > 0);
+  c.key('KeyH', false, 300); c.key('KeyK', false, 300); c.key('KeyD', false, 300); run(400);
+  t = 500; c.key('KeyA', true, 500); run(700); t = 800; c.key('KeyF', true, 800); run(900);
+  check('two held keys are not a chord, and the last one latched stays', log.at(-1) === 'play 0.4.9' && c.held.join() === '60,65');
+  t = 1000; c.key('KeyH', true, 1000); run(1100);
+  check('a third key added to a held shape is (F major / C)', log.at(-1) === 'play 0.5.9');
+  c.releaseKeys(); check('a lost focus lets every key go', c.held.length === 0);
+  c.key('KeyS', true, 1200); c.key('KeyS', false, 1210);
+  check('a MIDI port chosen again takes the keys back', c.chooseInput('ALL') !== COMPUTER_KEYS && !c.typing && c.key('KeyA', true, 1300) === false);
+  c.chooseInput(COMPUTER_KEYS); await c.setHarmony(false);
+  check('HARMONY off: the keys go back to the flight, and the choice is kept for next time', !c.typing && c.input === COMPUTER_KEYS && c.key('KeyA', true, 1400) === false);
 }
 
 console.log('\n  The engine');
@@ -124,6 +164,10 @@ console.log('\n  Words and names');
   check('listening, then the chord', conductorText(base).sub === 'listening' && conductorText({ ...base, chord: { pcs: [0, 4, 7], bassPc: 0, notes: [60, 64, 67] } }).line === 'C4  E4  G4');
   check('names: root position, slash, no name', conductLabel([9, 0, 4], 9).text === 'A MIN' && conductLabel([0, 4, 9], 0).text === 'A MIN /C' && conductLabel([0, 1, 2], 0).text === 'C D♭ D' && noteName(69) === 'A4' && noteName(57) === 'A3');
   check('a symmetric chord is named from its bass', conductLabel([0, 3, 6, 9], 6).root === 'F♯' && conductLabel([0, 4, 8], 4).root === 'E');
+  const keysBaseText = { ...base, choice: COMPUTER_KEYS, inputs: [], heard: [] };
+  check('the computer keys: how to play, what is held, the chord', /Hold three keys/.test(conductorText(keysBaseText).line) && conductorText(keysBaseText).sub === 'computer keys' &&
+    /C4  E4 · hold three/.test(conductorText({ ...keysBaseText, held: [60, 64] }).line) && conductorText({ ...keysBaseText, chord: { pcs: [0, 4, 7], bassPc: 0, notes: [60, 64, 67] }, keysBase: 48 }).line === 'C4  E4  G4 · Z X octave (A is C3)');
+  check('…and a refused MIDI is said on the way', conductorText({ ...keysBaseText, note: 'MIDI access was refused.' }).warn && /^MIDI access was refused\. Hold three/.test(conductorText({ ...keysBaseText, note: 'MIDI access was refused.' }).line));
   check('C6 and Am7 are told apart by the bass', conductLabel([0, 4, 7, 9], 0).text === 'C 6' && conductLabel([0, 4, 7, 9], 9).text === 'A MIN7');
 }
 
@@ -156,6 +200,9 @@ console.log('\n  Flight wiring');
   const flight = readFileSync(new URL('../flight-view.js', import.meta.url), 'utf8');
   check('the root solver reads the sky\'s own frame, never a played chord', flight.includes('const rootHarmonyPolicy = currentWalkPolicy();') && !flight.includes('rootPolicyStableKey(currentHarmonyPolicy())') && flight.includes('const currentRoot = currentSolvedRoot();'));
   check('nothing is indexed unless HARMONY or RHYTHM is on, and off lets every index go', flight.includes('const wantsIndexes = () => conductor.harmony || conductor.rhythm;') && flight.includes('if (wantsIndexes()) requestOnsetIndex(') && flight.includes('z._rowAudio.index = z._rowAudio.indexError = null'));
+  check('the computer keys play before they fly, never in a text field or with a modifier, and a lost focus lets them go',
+    /if \(conductor\.typing && !textEntry\(e\.target\) && !e\.metaKey && !e\.ctrlKey && !e\.altKey &&\s+conductor\.key\(e\.code, true,[^)]*\), e\.repeat\)\) \{ e\.preventDefault\(\); return; \}\s+const firstPress/.test(flight) &&
+    flight.includes("conductor.key(e.code, false,") && flight.includes('conductor.releaseKeys();'));
   check('leaving the flight switches it off', /export function stopFlight\(\) \{\s+if \(!started && !pool\) return;\s+conductor\.setHarmony\(false\);/.test(flight));
 }
 console.log(PASS ? '\nALL PASS' : '\nFAILURES');
