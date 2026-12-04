@@ -36,7 +36,10 @@
 //             a MIDI target's clip note keeps its own note-off where that is sooner.
 //   velocity  M4: the note's velocity × its part's level, 1–127 (never 0, which MIDI reads as a note-off).
 //   drums     M5: kick 36, snare 38, hat 42, perc 37, cymbal 49; a 50 ms note, no bend.
-//   clock     decision 2: MIDI clock (24 a quarter), Start and Stop, on the clock's port, for the DAW to follow.
+//   clock     decision 2: MIDI clock (24 a quarter), Start and Stop, on the clock's port, for the DAW to follow. A
+//             play from the middle (a Song seek or section start) is a Song Position Pointer (where, in sixteenths
+//             from the top) and Continue instead of Start, so the DAW's playhead lands on the same bar (Avery,
+//             2026-12-03: record a whole arrangement from any point).
 //   silence   M6: allOff() — every live note off, then All Sound Off and All Notes Off on every channel used, and Stop.
 //             A live note whose note-on is still queued (booked ahead) is ended just after it, never before (Song seek).
 //
@@ -70,7 +73,9 @@ export const DRUM_CHANNEL = 9;              // channel 10
 export const GM_DRUMS = Object.freeze({ kick: 36, snare: 38, hat: 42, perc: 37, cym: 49 });
 export const DRUM_NOTE_MS = 50;
 const MIN_NOTE_MS = 10;
-const CLOCK = 0xF8, START = 0xFA, STOP = 0xFC;
+const CLOCK = 0xF8, START = 0xFA, STOP = 0xFC, CONTINUE = 0xFB, SONG_POSITION = 0xF2;
+/** the furthest a Song Position Pointer reaches: 14 bits of sixteenths (1024 bars of 4/4) */
+export const SONG_POSITION_MAX = 16383;
 
 // ── the tuning math: Playback/MIDIOut.js' and cosmos-midi-out.js' (tests/assert-composer-midi.mjs holds them equal) ──
 export const freqToMidiFloat = (hz) => 69 + 12 * Math.log2(hz / 440);
@@ -183,6 +188,8 @@ export function matchPort(outputs, partId) {
  *   note(partId, voice, hz, velocity, ts) → a handle; off(handle, ts)
  *   stroke(voice, velocity, ts)          a drum stroke
  *   clockStart(ts), clockTick(ts), clockStop(ts)
+ *   clockLocate(sixteenths, ts)         Song Position Pointer: where the next Continue starts (sent stopped)
+ *   clockContinue(ts)                    Continue: roll from that position on the next tick
  *   allOff()                             M6
  *   stats                                { notes, strokes, ticks, guarded }
  */
@@ -291,6 +298,12 @@ export function createComposerMidi({ now = () => (globalThis.performance ? perfo
     clockStart(ts) { if (!enabled || !clockPort) return; send(clockPort, [START], ts); clockRunning = true; },
     clockTick(ts) { if (!enabled || !clockPort) return; send(clockPort, [CLOCK], ts); stats.ticks++; },
     clockStop(ts) { if (!clockRunning) return; send(clockPort, [STOP], ts ?? now()); clockRunning = false; },
+    clockLocate(sixteenths, ts) {
+      if (!enabled || !clockPort) return;
+      const n = Math.min(SONG_POSITION_MAX, Math.max(0, Math.round(Number(sixteenths) || 0)));
+      send(clockPort, [SONG_POSITION, n & 0x7F, (n >> 7) & 0x7F], ts);
+    },
+    clockContinue(ts) { if (!enabled || !clockPort) return; send(clockPort, [CONTINUE], ts); clockRunning = true; },
     allOff,
   };
   return sink;

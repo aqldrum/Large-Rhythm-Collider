@@ -19,6 +19,8 @@ export const MIDI_DEFAULT_VELOCITY = 96;
 const MIDI_MIN_NOTE_MS = 10;      // never emit a zero-length note
 const MIDI_RETUNE_STEPS = 12;     // bend updates emitted across a modulation glide for still-sounding notes
 
+import { createMidiClock, STOP } from '../conduct/midi-clock.js';
+
 // Prefer the user's virtual bus. macOS IAC is the rig here; loopMIDI is the Windows equivalent. Falls
 // back to the first available output so a different setup still works without touching code.
 const PREFERRED_PORT = /\b(IAC|loopMIDI)\b/i;
@@ -65,7 +67,8 @@ export class CosmosMidiOut {
     this.velocity = MIDI_DEFAULT_VELOCITY;
     this.live = new Map();          // channel -> { note, baseHz, offTimer }
     this.cursor = 0;
-    this.stats = { notes: 0, steals: 0, dropped: 0 };
+    this.stats = { notes: 0, steals: 0, dropped: 0, ticks: 0 };
+    this.clock = createMidiClock();   // the Conductor's tapped beat as MIDI clock (conduct/midi-clock.js)
   }
 
   get portName() { return this.output?.name || null; }
@@ -194,6 +197,17 @@ export class CosmosMidiOut {
     }
   }
 
+  // MIDI clock (Avery, 2026-12-03): while a groove is locked (RHYTHM's tapped beat, tempo-clock's anchor grid) the
+  // DAW gets Start (or a Song Position Pointer + Continue mid-bar) and 24 ticks a beat on the same port as the notes,
+  // timed like the notes, so a DAW synced to this port records the sky on its own grid. `grid` null = the groove let
+  // go: Stop. Called every scheduler tick with the booking horizon; a new grid object (more taps) is eased into.
+  followBeat(grid, now, until) {
+    if (!this.enabled || !this.output) return;
+    const out = !grid ? this.clock.stop(now) : !this.clock.running ? this.clock.start(grid, now) : (this.clock.retarget(grid), []);
+    for (const m of this.clock.book(until)) { out.push(m); this.stats.ticks++; }
+    for (const m of out) this._send(m.bytes, Math.max(performance.now(), this.audioTimeToMidiTs(m.at)));
+  }
+
   // True panic — safe to call synchronously from a page-unload handler (see panicMidiOut / flight-boot's
   // pagehide). Releases every tracked note, then blankets All Sound Off (120) + All Notes Off (123) across
   // the master and every member channel, so nothing can hang in the DAW even if a note's channel wasn't
@@ -201,6 +215,7 @@ export class CosmosMidiOut {
   allNotesOff() {
     if (!this.output) return;
     const ts = performance.now();
+    if (this.clock.stop(0).length) this._send([STOP], ts);   // the DAW's transport stops with the sky
     for (const [channel, entry] of this.live) {
       clearTimeout(entry.offTimer);
       this._send([0x80 | channel, entry.note, 0], ts);
@@ -213,6 +228,6 @@ export class CosmosMidiOut {
   }
 
   debugState() {
-    return { enabled: this.enabled, supported: this.supported, port: this.portName, live: this.live.size, ...this.stats };
+    return { enabled: this.enabled, supported: this.supported, port: this.portName, live: this.live.size, clock: this.clock.running, ...this.stats };
   }
 }

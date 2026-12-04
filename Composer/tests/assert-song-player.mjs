@@ -16,7 +16,7 @@
 //     exactly what starts from there (a wrap included), passAt and the playhead through the lead-in, the MIDI clock
 //     from the start point, the duck from a drumless pass; a seek mid-play: every sounding or booked-ahead voice cut at
 //     the jump (a booked-ahead one before its start), then the new chains each once, no MIDI note on at the jump (the
-//     queued one ended after its own on), the clock's Stop → Start with no two plays' ticks interleaved
+//     queued one ended after its own on), the clock's Stop → Song Position → Continue with no two plays' ticks interleaved
 //   node Composer/tests/assert-song-player.mjs
 import { compose, rearticulate } from './compose-cycle.mjs';
 import { createPlayer, chainsOf } from '../perform/composer-player.js';
@@ -339,8 +339,12 @@ for (const [pass, offset] of [[2, 0], [1, 0.9], [4, 1.45]]) {
   const mid = L0 + ((Math.floor(F / WT) + 1) * WT - F) + 0.5;
   check(`…passAt says pass ${pass} from the press (the lead-in too), then counts on (${z.player.passAt(mid)} at the next pass); the playhead starts at the offset's share`, pre === pass && z.player.passAt(L0 + 0.001) === pass
     && z.player.passAt(mid) === Math.floor(F / WT) + 1 && near(ph0, offset / WT, 1e-12), `${pre} ${z.player.passAt(mid)} ${ph0}`);
-  const ticks = z.clock.sent.filter((m) => m.bytes[0] === 0xF8), dtMs = 60000 / wrapSpec.knobs.tempoBpm / 24, startMsg = z.clock.sent.find((m) => m.bytes[0] === 0xFA);
-  check('…the MIDI clock: Start at the start point, the first tick with it, a tick every 1/24 quarter from there', startMsg && near(startMsg.ts, L0 * 1000, 1e-6) && near(ticks[0].ts, L0 * 1000, 1e-6) && ticks.slice(1).every((t, i) => Math.abs(t.ts - ticks[i].ts - dtMs) < 1e-6));
+  // the clock from the middle: a Song Position Pointer to the first whole sixteenth at or after F, then Continue there
+  const ticks = z.clock.sent.filter((m) => m.bytes[0] === 0xF8), dtMs = 60000 / wrapSpec.knobs.tempoBpm / 24, s16 = 60 / wrapSpec.knobs.tempoBpm / 4;
+  const n = Math.ceil(F / s16 - 1e-9), roll = L0 + (n * s16 - F), spp = z.clock.sent.find((m) => m.bytes[0] === 0xF2), cont = z.clock.sent.find((m) => m.bytes[0] === 0xFB);
+  check(`…the MIDI clock: no Start; Song Position ${n} sixteenths (${(n * s16).toFixed(3)} s, the first at or after ${F} s) 20 ms ahead, Continue and the first tick on it, a tick every 1/24 quarter from there`,
+    !z.clock.sent.some((m) => m.bytes[0] === 0xFA) && spp && (spp.bytes[1] | (spp.bytes[2] << 7)) === n && near(spp.ts, (L0 - 0.02) * 1000, 1e-6) && cont && near(cont.ts, roll * 1000, 1e-6)
+    && z.clock.sent.indexOf(spp) < z.clock.sent.indexOf(cont) && near(ticks[0].ts, roll * 1000, 1e-6) && ticks.slice(1).every((t, i) => Math.abs(t.ts - ticks[i].ts - dtMs) < 1e-6), `${spp?.bytes} ${cont?.ts - roll * 1000}`);
   z.player.stop();
 }
 {
@@ -381,9 +385,10 @@ console.log('\n— a seek mid-play: the cut, then the start (no hanging note, no
   const hanging = MIDI_PARTS.filter((id) => heldAt(z.ports[id], L1 - 1e-4) !== 0);
   check('…no MIDI note left on at the jump: every note of the old play off before the new Start', hanging.length === 0 && MIDI_PARTS.some((id) => z.ports[id].sent.some((m) => kind(m.bytes) === 0x90 && m.ts < seekAt * 1000)), hanging.join());
   check('…All Notes Off on the parts\' buses at the jump', ['lead', 'bass', 'inner'].every((id) => z.ports[id].sent.some((m) => kind(m.bytes) === 0xB0 && m.bytes[1] === 123 && near(m.ts, seekAt * 1000, 1e-6))));
-  const clk = all(z.clock), stopI = clk.findIndex((m) => m.bytes[0] === 0xFC), startI = clk.findIndex((m, i) => i > stopI && m.bytes[0] === 0xFA);
-  const after = clk.slice(startI + 1).filter((m) => m.bytes[0] === 0xF8), dtMs = 60000 / wrapSpec.knobs.tempoBpm / 24;
-  check(`…the clock: Stop at the jump, the old ticks (${oldTicks} booked) all before the new Start, then a tick every 1/24 quarter from it — never two plays' ticks interleaved`, stopI > 0 && startI > stopI && near(clk[startI].ts, L1 * 1000, 1e-6)
+  const clk = all(z.clock), stopI = clk.findIndex((m) => m.bytes[0] === 0xFC), sppI = clk.findIndex((m, i) => i > stopI && m.bytes[0] === 0xF2), startI = clk.findIndex((m, i) => i > stopI && m.bytes[0] === 0xFB);
+  const after = clk.slice(startI + 1).filter((m) => m.bytes[0] === 0xF8), dtMs = 60000 / wrapSpec.knobs.tempoBpm / 24, oldTickTs = clk.slice(0, sppI).filter((m) => m.bytes[0] === 0xF8);
+  check(`…the clock: Stop at the jump, the old ticks (${oldTicks} booked) all before the Song Position (36 sixteenths: pass 2, 0.5 s) and the Continue, then a tick every 1/24 quarter from it — never two plays' ticks interleaved`, stopI > 0 && sppI > stopI && startI > sppI
+    && (clk[sppI].bytes[1] | (clk[sppI].bytes[2] << 7)) === 36 && near(clk[startI].ts, L1 * 1000, 1e-6) && oldTickTs.length === oldTicks && !clk.some((m) => m.bytes[0] === 0xFA && m.ts > seekAt * 1000)
     && clk.slice(0, startI).every((m) => m.ts <= L1 * 1000 + 1e-6) && near(after[0].ts, L1 * 1000, 1e-6) && after.slice(1).every((t, i) => Math.abs(t.ts - after[i].ts - dtMs) < 1e-6));
   let midiMiss = '';
   for (const id of ['lead', 'bass', 'inner']) {

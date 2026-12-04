@@ -2333,6 +2333,7 @@ function schedulerTick() {
   const now = audioCtx.currentTime;
   unwireIdleRooms(now);   // quality-tier room swap: the old room, once its tail has rung out
   guardPhase('rhythm', () => stepRhythm(now));                 // a held rate moves only on a downbeat
+  guardPhase('midiClock', () => cosmosMidi?.followBeat(rhythmBeat, now, now + SCHEDULE_AHEAD));   // the groove as MIDI clock
   guardPhase('skyWalk', () => stepSkyWalk(skySeconds(now)));   // the sky's own chord clock (no click gating)
   // Voice the bed against the CURRENT chord on the AUDIO clock, not the render frame. Membership moved behind a
   // change-gate (setField); cheap and idempotent (≤10 stars × ≤3 degrees) when field and chord are stable.

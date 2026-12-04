@@ -77,6 +77,16 @@ sink.allOff();
 const cc = (p, n) => p.sent.filter((m) => kind(m.bytes) === 0xB0 && m.bytes[1] === n).map((m) => chan(m.bytes));
 check('allOff: the live note off, All Sound Off and All Notes Off on every used channel, Stop on the clock', kind(ports.lead.sent[2].bytes) === 0x80 && cc(ports.lead, 123).join() === '0,1'
   && cc(ports.chords, 123).join() === '0,1,2,3,4' && cc(ports.comp, 123).join() === '0,1,2,3,4' && cc(ports.drums, 120).join() === '9' && clock.sent.map((m) => m.bytes[0]).join() === [0xFA, 0xF8, 0xFC].join() && sink.liveNotes === 0);
+{
+  const c2 = recorder('clock2');
+  sink.setClockPort(c2);
+  sink.clockLocate(300, 4500); sink.clockContinue(4520); sink.clockLocate(99999, 4600);
+  const [spp, cont, far] = c2.sent;
+  check('Song Position Pointer: F2, 14 bits of sixteenths low 7 first (300 → 44, 2), clamped to 16383; Continue FB, then Stop on allOff',
+    spp.bytes.join() === [0xF2, 44, 2].join() && spp.ts === 4500 && cont.bytes.join() === '251' && cont.ts === 4520 && far.bytes.join() === [0xF2, 127, 127].join()
+    && (sink.allOff(), c2.sent.at(-1).bytes[0] === 0xFC));
+  sink.setClockPort(clock);
+}
 sink.setPorts({ bass: null });
 check('a part with no bus isn\'t sent', !sink.sends('bass') && sink.sends('lead') && sink.note('bass', 0, 100, 1, 6000) === null);
 sink.note('lead', 0, 440, 1, 7000); const n0 = ports.lead.sent.length;

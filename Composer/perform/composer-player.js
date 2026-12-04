@@ -54,8 +54,11 @@
 //            `offset` spec seconds into it, instead of the top: the clock map's first segment is at that spec time, so
 //            the booking begins there and books only what starts at or after it (a chain or a note begun before it is
 //            not struck; the drums, the duck's kicks and the MIDI likewise), every later pass and the tempo map as from
-//            the top. The MIDI clock's ticks run from the start point (Start, then a tick every 1/24 of a quarter from
-//            it), so the DAW's beat 1 is the jump. Until the start sounds (the 50 ms lead-in), passAt says the start's
+//            the top. The MIDI clock (Avery, 2026-12-03): from the top, Start; from anywhere else, a Song Position
+//            Pointer to the start's place in sixteenths from the song's top (pass 0), then Continue, so the DAW's
+//            playhead lands on the same bar. A start between sixteenths rolls the DAW from the next one (SPP can't say
+//            less): its Continue and first tick sit on that sixteenth, the notes before it still go out. The pointer is
+//            sent 20 ms before the Continue (after a restart's old queue), the DAW stopped. Until the start sounds (the 50 ms lead-in), passAt says the start's
 //            pass and playhead its place, never the pass before. A seek is a play while playing: stop()'s cut (every
 //            voice faded over 30 ms, every MIDI note off and Stop), then the start. With the MIDI sink on, a restart
 //            waits out what the old play booked ahead (≤ aheadSeconds: its note-ons and clock ticks are already queued
@@ -110,6 +113,9 @@ function kicksOf(hits) {
   kickCache.set(hits, { n: hits.length, times });
   return times;
 }
+/** a quarter note in spec seconds: the MIDI clock's beat (a meter's quarters, METER_TEMPO_ORDER.md P8: 6/8's beat is
+ *  1½ quarters) */
+const quarterOf = (K) => 60 / (K.tempoBpm * (K.quartersPerBar ?? K.beatsPerBar ?? 4) / (K.beatsPerBar ?? 4));
 /** does this pass sound part `id` (present and enabled)? */
 const sounds = (parts, id) => { for (const p of parts) if (p.id === id) return !!p.enabled; return false; };
 
@@ -339,7 +345,7 @@ export function createPlayer({ ctx, destination = null, voices = { planVoice, cr
     // MIDI clock (decision 2): 24 a quarter of the spec's tempo, on spec time, so it follows a live tempo; a meter's
     // quarters (METER_TEMPO_ORDER.md P8: 6/8's beat is 1½ quarters)
     if (m && m.clocking && spec.knobs.tempoBpm > 0) {
-      const K = spec.knobs, dt = 60 / (K.tempoBpm * (K.quartersPerBar ?? K.beatsPerBar ?? 4) / (K.beatsPerBar ?? 4)) / 24;
+      const dt = quarterOf(spec.knobs) / 24;
       if (nextTick < bookedSpec - dt) nextTick = Math.ceil(bookedSpec / dt) * dt;   // the clock came on mid-play
       for (; nextTick < until; nextTick += dt) m.clockTick(msOf(clockOf(nextTick)));
     }
@@ -378,7 +384,15 @@ export function createPlayer({ ctx, destination = null, voices = { planVoice, cr
       if (mixState) { resetDuck(); duckKicks = []; duckScanned = fromSpec; duckBooked = ctx.currentTime; }
       master.gain.cancelScheduledValues(ctx.currentTime);
       master.gain.setValueAtTime(local ? o.master : 0, ctx.currentTime);
-      if (midi?.active) midi.clockStart(msOf(loopStart));
+      if (midi?.active && fromSpec === 0) midi.clockStart(msOf(loopStart));
+      else if (midi?.active && spec.knobs.tempoBpm > 0) {
+        // mid-song: Song Position Pointer, then Continue on the first whole sixteenth at or after the start
+        const s16 = quarterOf(spec.knobs) / 4, n = Math.ceil(fromSpec / s16 - 1e-9);
+        nextTick = n * s16;
+        const roll = clockOf(nextTick);
+        midi.clockLocate(n, msOf(Math.max(ctx.currentTime, loopStart - 0.02)));
+        midi.clockContinue(msOf(roll));
+      }
       tick();
       timer = timers.setInterval ? timers.setInterval(tick, o.tickMs) : null;
     },
