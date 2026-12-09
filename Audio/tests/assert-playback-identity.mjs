@@ -202,6 +202,11 @@ function pair(steps, opts = {}) {
 }
 const graphDiff = ({ old, neu }) => sameDeep(describe(old.audioContext, old.layerGains), describe(neu.audioContext, neu.layerGains));
 const renderGap = ({ old, neu }, t0, t1) => renderDiff(rendered(old.audioContext, 4, t0, t1), rendered(neu.audioContext, 4, t0, t1));
+// Legato now releases the held voice when the next note STARTS (it released it at currentTime, up to the scheduler's
+// lookahead early: a gap before every note, and a fast note released before it began). The old code did exactly that
+// whenever it was called at the note's own start, so the old side is called there: the new legato must be the old
+// one, released on time. (Both sides then move on to the same, later, currentTime.)
+const legatoAt = (p, w, n, st, t) => { if (w === 'old') p.audioContext.currentTime = t; p.startLegatoNote(n, 2, st, t); };
 
 const note = (frequency, ratio = frequency / 110, i = 7) => ({ frequency, ratio, globalSpacesIndex: i, isMutedByFrequency: false });
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square'];
@@ -233,22 +238,24 @@ console.log('\n  standard notes (legato off): node for node, event for event');
     nodes.length === 2 && nodes.filter(n => n.kind === 'osc').length === 1 && nodes.find(n => n.kind === 'gain').connections[0] === neu.layerGains[0]);
 }
 
-console.log('\n  legato: held notes, each released by the next');
+console.log('\n  legato: held notes, each released by the next — when it starts');
 {
   const steps = (p, w) => {
     p.legatoEnabled = true;
     const st = state(w, 'sawtooth', ADSRS[0]);
     p.audioContext.currentTime = 10;
     p.startLegatoNote(note(220), 2, st, 10.05);
-    p.audioContext.currentTime = 10.13;    // mid-decay: the release seeds from a moving envelope
-    p.startLegatoNote(note(275), 2, st, 10.2);
-    p.audioContext.currentTime = 10.9;     // mid-sustain
-    p.startLegatoNote(note(330), 2, { ...st, adsr: { ...ADSRS[1] } }, 11);
-    p.audioContext.currentTime = 11.1;     // during a slow attack
+    p.audioContext.currentTime = 10.13;    // booked inside the lookahead; released at 10.2, mid-decay
+    legatoAt(p, w, note(275), st, 10.2);
+    p.audioContext.currentTime = 10.9;     // released at 11, mid-sustain
+    legatoAt(p, w, note(330), { ...st, adsr: { ...ADSRS[1] } }, 11);
+    p.audioContext.currentTime = 11.1;     // during a slow attack: a release now is still now
     p.releaseLayerVoice(2);
   };
   const noHold = pair(steps, { hold: false });
-  check('without cancelAndHoldAtTime: identical, releases included (seed value, linear fall, stop just after)', !graphDiff(noHold), graphDiff(noHold));
+  check('without cancelAndHoldAtTime: the old legato released at each next note\'s start (seed value, linear fall, stop just after)', !graphDiff(noHold), graphDiff(noHold));
+  const fall = p => p.audioContext.nodes.filter(n => n.kind === 'gain' && n.gain.ops.some(o => o[0] === 'lin' && o[1] === 0)).map(n => n.gain.ops.find(o => o[0] === 'lin' && o[1] === 0)[2]);
+  check('…so each held note falls from the next one\'s start, not from when it was booked', sameDeep(fall(noHold.neu), [10.2 + 0.3, 11 + 0.3, 11.1 + 0.6]) === null, JSON.stringify(fall(noHold.neu)));
   const withHold = pair(steps, { hold: true });
   const evts = describe(withHold.neu.audioContext, withHold.neu.layerGains).find(d => d.node === 'gain0').gain.map(o => o[0]);
   check('with cancelAndHoldAtTime the library holds instead of re-setting .value (the only event difference)…', evts.includes('hold') && !evts.includes('cancel'));
@@ -345,18 +352,18 @@ console.log('\n  stopPlayback: everything stops now');
   }
 }
 
-console.log('\n  a release before the note has started (fast legato: the next note is scheduled inside the lookahead)');
+console.log('\n  fast legato: several notes booked in one lookahead window');
 {
-  // Before the library, releaseLayerVoice on a still-scheduled note seeded its fade from the gain's default (1), so the
-  // note sounded as a short fade from full level. Fast legato depends on that to be heard at all; it is kept.
+  // The old code released a still-scheduled note at currentTime — before it had begun — so it sounded only as a short
+  // fade from the gain's default (1): a click per note. Each note now holds until the next one starts.
   const steps = (p, w) => {
     p.legatoEnabled = true;
     p.audioContext.currentTime = 10;
     const st = state(w, 'triangle', ADSRS[0]);
-    [10.03, 10.06, 10.09, 10.12].forEach((t, i) => p.startLegatoNote(note(220 + 55 * i), 0, st, t));
+    [10.03, 10.06, 10.09, 10.12].forEach((t, i) => (i ? legatoAt(p, w, note(220 + 55 * i), st, t) : p.startLegatoNote(note(220), 2, st, t)));
   };
   const noHold = pair(steps, { hold: false });
-  check('without cancelAndHoldAtTime: identical (each early-released note still sounds its fade)', !graphDiff(noHold), graphDiff(noHold));
+  check('without cancelAndHoldAtTime: the old legato released at each next note\'s start (no note let go before it begins)', !graphDiff(noHold), graphDiff(noHold));
   const withHold = pair(steps, { hold: true });
   const gap = renderGap(withHold, 9.99, 10.6);
   check('with it: the same sound', gap < 1e-6, `max diff ${gap.toExponential(2)}`);
@@ -389,12 +396,13 @@ console.log('\n  before the library module has loaded: the bare-oscillator fallb
   const std = fallbackPair((p, w) => p.startStandardNote(note(220), 0.5, 0, state(w, 'sawtooth', ADSRS[0]), 10.1), true);
   check('a standard note is the old note exactly', !graphDiff(std), graphDiff(std));
   const leg = fallbackPair((p, w) => {
-    p.startLegatoNote(note(220), 0, state(w, 'triangle', ADSRS[0]), 10.05);
+    p.startLegatoNote(note(220), 2, state(w, 'triangle', ADSRS[0]), 10.05);
     p.audioContext.currentTime = 10.4;
-    p.startLegatoNote(note(330), 0, state(w, 'triangle', ADSRS[0]), 10.5);
+    legatoAt(p, w, note(330), state(w, 'triangle', ADSRS[0]), 10.5);
+    p.audioContext.currentTime = 10.5;
     p.fundamentalFreq = 120; p.handleFundamentalChange(0.05);
   }, true);
-  check('legato, its release and a glide are the old ones exactly', !graphDiff(leg), graphDiff(leg));
+  check('legato, its release (at the next note\'s start) and a glide are the old ones exactly', !graphDiff(leg), graphDiff(leg));
   const br = fallbackPair((p, w) => {
     p.audioContext.currentTime = 10.2;
     p.startBridgeVoice(0, note(440), state(w, 'sine', ADSRS[0]));
@@ -446,7 +454,7 @@ console.log('\n  the new sounds');
   const oscs = q.audioContext.nodes.filter(n => n.kind === 'osc');
   const firstAmp = q.audioContext.nodes.filter(n => n.kind === 'gain' && n.connections.some(c => c.kind === 'gain' && c.connections.includes(q.layerGains[0])))[0];
   check('legato: a struck sound strikes again on the next note (a fresh voice with its own strike)', oscs.filter(o => near(o.starts[0], 10.5)).length === 3 && q.activeVoices.size === 2);
-  check('…and the previous strike is damped from where it is over the layer\'s Release', !!firstAmp && sameDeep(firstAmp.gain.ops.slice(-2), [['hold', 10.4], ['lin', 0, 10.65]]) === null,
+  check('…and the previous strike is damped from where it is over the layer\'s Release, as the next one strikes', !!firstAmp && sameDeep(firstAmp.gain.ops.slice(-2), [['hold', 10.5], ['lin', 0, 10.75]]) === null,
     JSON.stringify(firstAmp?.gain.ops.slice(-2)));
 
   // a ringing struck sound (marimba) ignores Release, but a hard cleanup still fades it out.

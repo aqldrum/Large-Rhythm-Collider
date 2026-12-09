@@ -346,9 +346,9 @@ export function createInstrumentVoice({ ctx, destination, plan, when, detuneBus 
   }
 
   // Where a fade starts on engines without cancelAndHoldAtTime: the planned curve at `at` — or, before the note has
-  // begun, the gain's current value (its default, 1), as main Playback's releaseLayerVoice always read it. A legato note
-  // released while still scheduled ahead (fast notes, inside the scheduler's lookahead) therefore still sounds, as a
-  // short fade, exactly as it did before the library; cancelAndHoldAtTime holds that same default.
+  // begun, the gain's current value (its default, 1), as main Playback's releaseLayerVoice always read it; a note
+  // released before it starts therefore sounds as a short fade, and cancelAndHoldAtTime holds that same default.
+  // (Main Playback's legato no longer does that: it releases the held note at the next note's start.)
   function noteSeed(at) {
     return at < startTime ? ampEnv.gain.value : ampValueAt(amp.moments, at - startTime);
   }

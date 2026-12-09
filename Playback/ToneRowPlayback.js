@@ -1102,11 +1102,13 @@ class ToneRowPlayback {
     startLegatoNote(noteData, layerIndex, layerState, startTime = null) {
         if (!this.audioContext) return;
 
-        // Release any currently sustained voice for this layer before starting the next one
-        this.releaseLayerVoice(layerIndex);
-
         const now = this.audioContext.currentTime;
         const start = Math.max(startTime != null ? startTime : now, now);
+
+        // The held voice lets go when the next note STARTS, not now: the scheduler books notes up to its lookahead
+        // ahead, and a release at currentTime opened a gap of up to that long before every new note — and a fast
+        // note, released before it had even begun, sounded only as a short fade (a click).
+        this.releaseLayerVoice(layerIndex, { at: start });
         const handle = this.createLayerVoice(layerIndex, layerState, noteData.frequency, start, null);
 
         const { sustain, release } = layerState.adsr;
@@ -1142,13 +1144,15 @@ class ToneRowPlayback {
         });
     }
 
-    releaseLayerVoice(layerIndex, { immediate = false } = {}) {
+    // `at`: when the release begins (default now; never earlier than now).
+    releaseLayerVoice(layerIndex, { immediate = false, at = null } = {}) {
         const voice = this.activeLayerVoices[layerIndex];
         if (!voice || !this.audioContext) return;
 
         const now = this.audioContext.currentTime;
+        const when = Number.isFinite(at) ? Math.max(at, now) : now;
         const releaseTime = immediate ? Math.min(voice.release, 0.05) : voice.release;
-        voice.handle.release(now, Math.max(releaseTime, 0.01));
+        voice.handle.release(when, Math.max(releaseTime, 0.01));
 
         this.activeLayerVoices[layerIndex] = null;
     }
